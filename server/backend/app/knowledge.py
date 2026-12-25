@@ -41,10 +41,21 @@ def collection(kb_id: int):
     return f"knowledge_{kb_id}"
 
 
+def clear_document_vectors(client: QdrantClient, kb_id: int, doc_id: int):
+    target = collection(kb_id)
+    points = qm.FilterSelector(filter=qm.Filter(must=[
+        qm.FieldCondition(key="document_id", match=qm.MatchValue(value=doc_id)),
+    ]))
+    with vector_lock:
+        if client.collection_exists(target):
+            client.delete(target, points)
+
+
 def index_pending(client: QdrantClient, stop):
     while not stop.is_set():
         with Session(engine) as db:
-            doc = db.scalar(select(Document).where(Document.status == "pending").order_by(Document.id).limit(1))
+            doc = db.scalar(select(Document).where(Document.status == "pending")
+                            .order_by(Document.id).limit(1).with_for_update(skip_locked=True))
             if doc is None:
                 stop.wait(0.5)
                 continue
@@ -61,6 +72,7 @@ def index_pending(client: QdrantClient, stop):
                 if not items:
                     raise ValueError("文件没有可提取的文本")
                 target = collection(kb.id)
+                clear_document_vectors(client, kb.id, doc.id)
                 for offset in range(0, len(items), 32):
                     batch = items[offset:offset + 32]
                     vectors = model.embed_documents([text for _, text in batch])
@@ -112,17 +124,11 @@ def search(client, kb_id: int, query: str):
 
 
 def delete_document(db, client, doc):
-    target = collection(doc.kb_id)
-    points = qm.FilterSelector(filter=qm.Filter(must=[
-        qm.FieldCondition(key="document_id", match=qm.MatchValue(value=doc.id)),
-    ]))
     path = settings.data_dir / "uploads" / doc.path
     db.delete(doc)
     db.commit()
     try:
-        with vector_lock:
-            if client.collection_exists(target):
-                client.delete(target, points)
+        clear_document_vectors(client, doc.kb_id, doc.id)
     except Exception:
         logger.exception("Could not remove stale Qdrant points for document %s", doc.id)
     path.unlink(missing_ok=True)

@@ -15,7 +15,7 @@ from fastapi import APIRouter, Cookie, Depends, FastAPI, HTTPException, Request,
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field, HttpUrl, StringConstraints
 from qdrant_client import QdrantClient
-from sqlalchemy import select, update
+from sqlalchemy import delete, select, update
 from sqlalchemy.orm import Session
 from starlette.concurrency import iterate_in_threadpool
 
@@ -209,31 +209,117 @@ def list_documents(kb_id: int, db: Db):
     return list(db.scalars(select(Document).where(Document.kb_id == kb_id).order_by(Document.id.desc())))
 
 
+TEXT_SUFFIXES = {".txt", ".md"}
+
+
+class TextDocumentInput(BaseModel):
+    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=255)]
+    content: Annotated[str, StringConstraints(min_length=1, max_length=200_000)]
+
+
+def lock_library(db: Session, kb_id: int):
+    if not db.scalar(select(KnowledgeBase.id).where(KnowledgeBase.id == kb_id).with_for_update()):
+        raise HTTPException(404, "知识库不存在")
+
+
+def text_payload(data: TextDocumentInput) -> tuple[str, bytes]:
+    if not data.content.strip():
+        raise HTTPException(422, "文档正文不能为空")
+    name = data.name
+    if "/" in name or chr(92) in name or any(ord(char) < 32 for char in name):
+        raise HTTPException(422, "请输入有效的文档名称")
+    suffix = Path(name).suffix.lower()
+    if suffix not in TEXT_SUFFIXES:
+        name += ".md"
+    if len(name) > 255:
+        raise HTTPException(422, "文档名称过长")
+    return name, data.content.encode("utf-8")
+
+
+def check_editable(doc: Document):
+    if Path(doc.name).suffix.lower() not in TEXT_SUFFIXES:
+        raise HTTPException(422, "仅 TXT 和 Markdown 支持在线编辑")
+
+
+def save_document(db: Session, kb_id: int, name: str, content: bytes, *, doc=None, reuse=False):
+    fingerprint = hashlib.sha256(content).hexdigest()
+    existing = db.scalar(select(Document).where(Document.kb_id == kb_id, Document.digest == fingerprint))
+    if existing and (doc is None or existing.id != doc.id):
+        if reuse:
+            return existing
+        raise HTTPException(409, f"知识库中已有相同正文的文档「{existing.name}」")
+    if doc is not None and doc.digest == fingerprint:
+        doc.name = name
+        db.commit()
+        return doc
+    folder = settings.data_dir / "uploads"
+    path = folder / str(uuid4())
+    path.write_bytes(content)
+    old_path = folder / doc.path if doc is not None else None
+    try:
+        if doc is None:
+            doc = Document(kb_id=kb_id, name=name, digest=fingerprint, path=path.name)
+            db.add(doc)
+        else:
+            db.execute(delete(Chunk).where(Chunk.document_id == doc.id))
+            doc.name, doc.digest, doc.path = name, fingerprint, path.name
+            doc.status, doc.error = "pending", None
+        db.commit()
+    except Exception:
+        path.unlink(missing_ok=True)
+        raise
+    if old_path is not None:
+        try:
+            old_path.unlink(missing_ok=True)
+        except OSError:
+            log.warning("Failed to remove superseded document file: %s", old_path.name)
+    return doc
+
+
+@api.post("/knowledge-bases/{kb_id}/documents/text", status_code=202)
+def create_text_document(kb_id: int, data: TextDocumentInput, db: Db):
+    name, content = text_payload(data)
+    lock_library(db, kb_id)
+    return save_document(db, kb_id, name, content)
+
+
+@api.get("/documents/{doc_id}/content")
+def read_text_document(doc_id: int, db: Db):
+    doc = find(db, Document, doc_id)
+    check_editable(doc)
+    try:
+        content = (settings.data_dir / "uploads" / doc.path).read_text(encoding="utf-8-sig")
+    except (OSError, UnicodeError) as exc:
+        raise HTTPException(422, "原文件缺失或不是 UTF-8 文本") from exc
+    return {"name": doc.name, "content": content}
+
+
+@api.put("/documents/{doc_id}/content", status_code=202)
+def edit_text_document(doc_id: int, data: TextDocumentInput, db: Db):
+    name, content = text_payload(data)
+    kb_id = db.scalar(select(Document.kb_id).where(Document.id == doc_id))
+    if kb_id is None:
+        raise HTTPException(404, "文档不存在")
+    lock_library(db, kb_id)
+    doc = db.scalar(select(Document).where(Document.id == doc_id).with_for_update())
+    if doc is None:
+        raise HTTPException(404, "文档不存在")
+    check_editable(doc)
+    if doc.status == "processing":
+        raise HTTPException(409, "请等待当前索引处理完成再编辑")
+    return save_document(db, kb_id, name, content, doc=doc)
+
+
 @api.post("/knowledge-bases/{kb_id}/documents", status_code=202)
 def upload(kb_id: int, file: UploadFile, db: Db):
-    kb = db.scalar(select(KnowledgeBase).where(KnowledgeBase.id == kb_id).with_for_update())
-    if not kb:
-        raise HTTPException(404, "知识库不存在")
+    lock_library(db, kb_id)
     name = Path(file.filename or "").name
     if len(name) > 255 or Path(name).suffix.lower() not in {".txt", ".md", ".pdf", ".docx"}:
         raise HTTPException(422, "请选择 TXT、Markdown、PDF 或 DOCX 文件")
     content = file.file.read(20 * 1024 * 1024 + 1)
     if not content or len(content) > 20 * 1024 * 1024:
         raise HTTPException(422, "文件大小须在 1 B 到 20 MiB 之间")
-    fingerprint = hashlib.sha256(content).hexdigest()
-    existing = db.scalar(select(Document).where(Document.kb_id == kb_id, Document.digest == fingerprint))
-    if existing:
-        return existing
-    path = settings.data_dir / "uploads" / str(uuid4())
-    path.write_bytes(content)
-    doc = Document(kb_id=kb_id, name=name, digest=fingerprint, path=path.name)
-    db.add(doc)
-    try:
-        db.commit()
-    except Exception:
-        path.unlink(missing_ok=True)
-        raise
-    return doc
+    return save_document(db, kb_id, name, content, reuse=True)
 
 
 @api.get("/documents/{doc_id}/chunks")

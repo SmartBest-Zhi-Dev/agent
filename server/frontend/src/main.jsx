@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
   App, Alert, Button, Card, ConfigProvider, Drawer, Empty, Form, Input,
-  Layout, List, Menu, Select, Space, Switch, Table, Tabs, Tag, Typography, Upload,
+  Layout, List, Menu, Modal, Select, Space, Switch, Table, Tabs, Tag, Typography, Upload,
 } from 'antd';
 import { AppstoreOutlined, DatabaseOutlined, MessageOutlined, UploadOutlined } from '@ant-design/icons';
 import zhCN from 'antd/locale/zh_CN';
@@ -95,10 +95,40 @@ function Knowledge() {
   const [docs, reloadDocs] = useLoad(selected ? `/knowledge-bases/${selected}/documents` : null, 2500);
   const [preview, setPreview] = useState(null);
   const [form] = Form.useForm();
+  const [editorForm] = Form.useForm();
+  const [libraryForm] = Form.useForm();
+  const [editor, setEditor] = useState(null);
+  const [editingLibrary, setEditingLibrary] = useState(null);
+  const [savingDoc, setSavingDoc] = useState(false);
+  const [savingLibrary, setSavingLibrary] = useState(false);
+  const library = libraries.find((item) => item.id === selected);
   const { message, modal } = App.useApp();
   async function action(callback) {
     try { return await callback(); }
     catch (error) { message.error(error.message); }
+  }
+  async function saveDocument(body) {
+    setSavingDoc(true);
+    try {
+      const path = editor.id
+        ? `/documents/${editor.id}/content`
+        : `/knowledge-bases/${editor.kbId}/documents/text`;
+      await api(path, { method: editor.id ? 'PUT' : 'POST', body });
+      setEditor(null);
+      await reloadDocs();
+      message.success('文档已保存');
+    } catch (error) { message.error(error.message); }
+    finally { setSavingDoc(false); }
+  }
+  async function saveLibrary(body) {
+    setSavingLibrary(true);
+    try {
+      await api(`/knowledge-bases/${editingLibrary.id}`, { method: 'PATCH', body });
+      setEditingLibrary(null);
+      await reload();
+      message.success('知识库已更新');
+    } catch (error) { message.error(error.message); }
+    finally { setSavingLibrary(false); }
   }
   return <>
     <Title level={2}>知识库</Title>
@@ -121,9 +151,18 @@ function Knowledge() {
     </Card>
     <Space wrap className="toolbar">
       <Select value={selected} placeholder="选择知识库" options={options(libraries)} onChange={setSelected} style={{ width: 240 }} />
+      <Button disabled={!library} onClick={() => {
+        libraryForm.setFieldsValue({ name: library.name, description: library.description });
+        setEditingLibrary(library);
+      }}>编辑知识库</Button>
     </Space>
     {selected ? <Tabs key={selected} items={[
       { key: 'documents', label: '文档', children: <>
+      <Space wrap>
+      <Button type="primary" onClick={() => {
+        editorForm.setFieldsValue({ name: '', content: '' });
+        setEditor({ kbId: selected });
+      }}>新建文档</Button>
       <Upload accept=".txt,.md,.pdf,.docx" showUploadList={false} disabled={!selected} customRequest={async ({ file, onSuccess, onError }) => {
         const data = new FormData();
         data.append('file', file);
@@ -133,11 +172,17 @@ function Knowledge() {
           await reloadDocs();
         } catch (error) { onError(error); message.error(error.message); }
       }}><Button icon={<UploadOutlined />} disabled={!selected}>上传文档</Button></Upload>
+      </Space>
 
     <Table rowKey="id" dataSource={docs} columns={[
       { title: '文件', dataIndex: 'name' },
       { title: '状态', dataIndex: 'status', render: (value, row) => <><Tag>{states[value]}</Tag>{row.error}</> },
-      { title: '操作', render: (_, row) => <Space>
+      { title: '操作', render: (_, row) => <Space wrap>
+        {/\.(txt|md)$/i.test(row.name) && <Button disabled={row.status === 'processing'} onClick={() => action(async () => {
+          const fields = await api(`/documents/${row.id}/content`);
+          editorForm.setFieldsValue(fields);
+          setEditor({ id: row.id, kbId: selected });
+        })}>编辑</Button>}
         <Button disabled={row.status !== 'ready'} onClick={() => action(async () => {
           setPreview({ name: row.name, chunks: await api(`/documents/${row.id}/chunks`) });
         })}>查看切片</Button>
@@ -156,6 +201,30 @@ function Knowledge() {
       </> },
       { key: 'faq', label: 'FAQ', children: <FaqPanel key={selected} kbId={selected} /> },
     ]} /> : <Empty description="请选择知识库" />}
+    <Modal title={editor?.id ? '编辑文档' : '新建文档'} open={Boolean(editor)}
+      onOk={() => editorForm.submit()} onCancel={() => setEditor(null)}
+      confirmLoading={savingDoc} closable={!savingDoc} cancelButtonProps={{ disabled: savingDoc }}
+      mask={{ closable: !savingDoc }} keyboard={!savingDoc} forceRender width={760} okText="保存">
+      <Form form={editorForm} layout="vertical" disabled={savingDoc} onFinish={saveDocument}>
+        <Form.Item name="name" label="文档名称" rules={[{ required: true, whitespace: true }]}>
+          <Input maxLength={255} placeholder="例如 服务说明.md" />
+        </Form.Item>
+        <Form.Item name="content" label="正文" rules={[{ required: true, whitespace: true }]}>
+          <Input.TextArea rows={14} maxLength={200000} placeholder="输入文本或 Markdown" />
+        </Form.Item>
+      </Form>
+    </Modal>
+    <Modal title="编辑知识库" open={Boolean(editingLibrary)}
+      onOk={() => libraryForm.submit()} onCancel={() => setEditingLibrary(null)}
+      confirmLoading={savingLibrary} closable={!savingLibrary} cancelButtonProps={{ disabled: savingLibrary }}
+      mask={{ closable: !savingLibrary }} keyboard={!savingLibrary} forceRender okText="保存">
+      <Form form={libraryForm} layout="vertical" disabled={savingLibrary} onFinish={saveLibrary}>
+        <Form.Item name="name" label="名称" rules={[{ required: true, whitespace: true }]}>
+          <Input maxLength={120} />
+        </Form.Item>
+        <Form.Item name="description" label="描述"><Input.TextArea rows={3} /></Form.Item>
+      </Form>
+    </Modal>
     <Drawer title={preview?.name} open={Boolean(preview)} onClose={() => setPreview(null)} size="large">
       <List dataSource={preview?.chunks || []} renderItem={(chunk) => <List.Item>
         <div><Text strong>切片 {chunk.position + 1}{chunk.page ? ` · 第 ${chunk.page} 页` : ''}</Text><p>{chunk.text}</p></div>

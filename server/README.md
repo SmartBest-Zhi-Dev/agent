@@ -40,7 +40,7 @@ flowchart LR
 ## 目录结构
 
 ```text
-demo/server/
+server/
 ├── backend/
 │   ├── app/
 │   │   ├── main.py              # FastAPI 入口，注册路由，管理客户端与索引任务生命周期
@@ -142,7 +142,7 @@ demo/server/
 
 ## 运行当前版本
 
-在 `demo/server` 下配置本地环境并启动 MySQL。首次启动时等待数据库接受连接后再执行迁移。
+在 `server` 下配置本地环境并启动 MySQL。首次启动时等待数据库接受连接后再执行迁移。
 
 ```bash
 cp .env.example .env
@@ -153,19 +153,19 @@ uv run alembic upgrade head
 uv run uvicorn app.main:app --host 127.0.0.1 --port 8000
 ```
 
-`uv sync` 使用 `backend/.venv`。另开一个终端，在 `demo/server/frontend` 下执行：
+`uv sync` 使用 `backend/.venv`。另开一个终端，在 `server/frontend` 下执行：
 
 ```bash
 bun install
 bun run dev
 ```
 
-打开 http://127.0.0.1:5173，使用 `admin` 登录，密码读取 `ADMIN_PASSWORD`（本地示例为 `admin`）。后端启动时预置与 `demo/intent.py` 一致的 Ollama 意图模型。可在模型管理里测试意图识别，按需新增回答模型和 Embedding 模型。创建知识库并上传资料后，在新对话里选择该知识库。模型需要 API Key 时，先在后端进程环境设置凭据，再在页面填写该环境变量名。
+打开 http://127.0.0.1:5173，使用 `admin` 登录，密码读取 `ADMIN_PASSWORD`（本地示例为 `admin`）。后端启动时预置与 `intent.py` 一致的 Ollama 意图模型。可在模型管理里测试意图识别，按需新增回答模型和 Embedding 模型。创建知识库并上传资料后，在新对话里选择该知识库。模型需要 API Key 时，先在后端进程环境设置凭据，再在页面填写该环境变量名。
 
 对话与原脚本共用系统提示词、意图枚举、结构化输出配置和路由映射。后端将当前消息与最近 12 条历史消息传给分类器，随后执行知识检索、闲聊、澄清或范围提示。原脚本仍可使用后端虚拟环境单独运行：
 
 ```bash
-cd demo/server/backend
+cd server/backend
 uv run python ../../intent.py
 ```
 
@@ -176,3 +176,7 @@ uv run python ../../intent.py
 已有数据库先在 `backend` 中执行 `uv run alembic upgrade head`。在管理端选择知识库并打开 **FAQ** 标签，即可维护标准问题、相似问法和答案，启停条目并测试命中。启用或编辑已启用的条目会将每条问法分别向量化并写入独立的 FAQ collection，使用该知识库的 Embedding 模型。
 
 对话进入知识问答分支后，先匹配当前问题；有历史时也会用补全后的问题匹配。FAQ 对标准问题及相似问法优先做精确匹配，语义匹配的最低余弦相似度为 0.85。命中直接返回标准答案及 FAQ 来源。未命中继续检索文档。停用和编辑即时影响后续检索，历史对话保留当时的回答和引用快照。
+
+### 在线新建和编辑文档
+
+在知识库的 **文档** 标签点击「新建文档」，输入名称和正文后保存。已有的 UTF-8 TXT 与 Markdown 文档支持在线编辑。正文更新后会自动重新切片和索引，在新索引就绪前该文档暂不参与检索。PDF 和 DOCX 可通过上传管理。选中知识库后可通过「编辑知识库」修改名称和描述。
