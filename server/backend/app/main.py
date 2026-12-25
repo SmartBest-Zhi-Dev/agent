@@ -12,7 +12,8 @@ from typing import Annotated, Literal
 from uuid import uuid4
 
 from fastapi import APIRouter, Cookie, Depends, FastAPI, HTTPException, Request, Response, UploadFile
-from fastapi.responses import StreamingResponse
+from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, HttpUrl, StringConstraints
 from qdrant_client import QdrantClient
 from sqlalchemy import delete, select, update
@@ -21,7 +22,7 @@ from starlette.concurrency import iterate_in_threadpool
 
 from .chat.graph import build_graph
 from .chat.intent import classify_question
-from .config import settings
+from .config import ROOT, settings
 from .db import database, engine
 from .faq import router as faq_router
 from .knowledge import delete_document, embeddings, index_pending
@@ -481,3 +482,12 @@ def run_chat(conversation_id: int, data: ChatInput, request: Request, db: Db):
 app.include_router(public)
 api.include_router(faq_router)
 app.include_router(api)
+
+
+frontend_dist = ROOT / "frontend" / "dist"
+if (frontend_dist / "index.html").is_file() and (frontend_dist / "assets").is_dir():
+    app.mount("/assets", StaticFiles(directory=frontend_dist / "assets"), name="frontend_assets")
+
+    @app.get("/", include_in_schema=False)
+    def frontend():
+        return FileResponse(frontend_dist / "index.html", headers={"Cache-Control": "no-cache"})

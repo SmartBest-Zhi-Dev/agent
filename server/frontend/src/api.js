@@ -9,6 +9,9 @@ export async function request(path, { body, ...options } = {}) {
   });
   if (!response.ok) {
     const { detail } = await response.json().catch(() => ({}));
+    if (response.status === 405) {
+      throw new Error('API 请求未被接受，请检查 /api 是否代理到 FastAPI');
+    }
     if (response.status === 401) window.dispatchEvent(new Event('unauthorized'));
     throw new Error(typeof detail === 'string' ? detail : '请求失败，请检查输入或服务状态');
   }

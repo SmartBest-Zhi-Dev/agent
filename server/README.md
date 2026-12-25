@@ -180,3 +180,9 @@ uv run python ../../intent.py
 ### 在线新建和编辑文档
 
 在知识库的 **文档** 标签点击「新建文档」，输入名称和正文后保存。已有的 UTF-8 TXT 与 Markdown 文档支持在线编辑。正文更新后会自动重新切片和索引，在新索引就绪前该文档暂不参与检索。PDF 和 DOCX 可通过上传管理。选中知识库后可通过「编辑知识库」修改名称和描述。
+
+### 同源部署和登录
+
+生产环境先在 `server/frontend` 执行 `bun install` 和 `bun run build`，再启动或重启 FastAPI。访问后端地址（本地为 http://127.0.0.1:8000），FastAPI 会提供构建后的页面和 `/api/v1` 接口。页面和登录接口共用同一个域名，登录 Cookie 也保留在该域名下。
+
+开发时，Vite 和 Vite Preview 都会把 `/api` 转发给 FastAPI。后端端口有变化时，可以用 `API_PROXY_TARGET=http://127.0.0.1:8001 bun run dev` 指定地址。如果用 Nginx 或其他静态服务器部署前端，需要把同域 `/api/` 原样反代到 FastAPI，保留 POST 方法以及完整路径。可以在浏览器网络面板检查 `POST /api/v1/auth/login` 是否到达后端。接口收到错误密码时返回 401，路由或代理配置错误可能返回 405。
