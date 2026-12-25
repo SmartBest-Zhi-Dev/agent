@@ -16,23 +16,22 @@ const kinds = { chat: '对话', intent: '意图识别', embedding: 'Embedding' }
 const states = { pending: '待处理', processing: '处理中', ready: '可用', failed: '失败' };
 
 function useLoad(path, interval = 0) {
-  const [items, setItems] = useState([]);
+  const [loaded, setLoaded] = useState(null);
   const { message } = App.useApp();
   const reload = async () => {
-    if (path) setItems(await api(path));
+    if (path) setLoaded({ path, items: await api(path) });
   };
   useEffect(() => {
     let live = true;
-    setItems([]);
     if (!path) return;
     const fetchItems = () => api(path)
-      .then((result) => { if (live) setItems(result); })
+      .then((result) => { if (live) setLoaded({ path, items: result }); })
       .catch((error) => { if (live) message.error(error.message); });
     fetchItems();
     const timer = interval && setInterval(fetchItems, interval);
     return () => { live = false; clearInterval(timer); };
   }, [path, interval]);
-  return [items, reload];
+  return [loaded && loaded.path === path ? loaded.items : [], reload];
 }
 
 function Models() {
@@ -389,7 +388,7 @@ function Chat() {
     }
   }
   const [loadedHistory, setLoadedHistory] = useState(null);
-  const messages = loadedHistory?.id === sessionId ? loadedHistory.items : history;
+  const messages = loadedHistory && loadedHistory.id === sessionId ? loadedHistory.items : history;
   const last = messages.at(-1);
   return <>
     <Title level={2}>对话</Title>
