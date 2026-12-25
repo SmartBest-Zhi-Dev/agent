@@ -1,0 +1,21 @@
+[project]
+name = "knowledge-chat"
+version = "0.1.0"
+requires-python = ">=3.11"
+dependencies = [
+  "fastapi",
+  "anyio",
+  "uvicorn",
+  "sqlalchemy",
+  "pymysql[rsa]",
+  "pydantic-settings",
+  "python-multipart",
+  "langchain",
+  "langchain-text-splitters",
+  "langchain-openai",
+  "langgraph",
+  "qdrant-client",
+  "pypdf",
+  "python-docx",
+  "alembic",
+]

@@ -1,0 +1,19 @@
+{
+  "name": "knowledge-chat-admin",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host 127.0.0.1",
+    "build": "vite build"
+  },
+  "dependencies": {
+    "@ant-design/icons": "^6",
+    "antd": "^6",
+    "react": "^19",
+    "react-dom": "^19",
+    "react-markdown": "^10"
+  },
+  "devDependencies": {
+    "vite": "^7"
+  }
+}
