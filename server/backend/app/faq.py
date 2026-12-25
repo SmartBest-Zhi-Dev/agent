@@ -215,6 +215,17 @@ def toggle_faq(kb_id: int, faq_id: int, status: FAQStatus, request: Request, db:
     return write_faq(request.app.state.qdrant, db, kb, values, faq)
 
 
+@router.delete("/{faq_id}")
+def delete_faq(kb_id: int, faq_id: int, request: Request, db: Db):
+    knowledge_base(db, kb_id, lock=True)
+    faq = find_faq(db, kb_id, faq_id)
+    revision = faq.revision
+    db.delete(faq)
+    db.commit()
+    remove_vectors(request.app.state.qdrant, kb_id, revision)
+    return {"ok": True}
+
+
 @router.post("/test", response_model=FAQMatch | None)
 def test_faq(kb_id: int, probe: FAQProbe, request: Request, db: Db):
     knowledge_base(db, kb_id)

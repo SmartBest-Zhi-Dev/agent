@@ -93,11 +93,10 @@ function Knowledge() {
   const [selected, setSelected] = useState();
   const [docs, reloadDocs] = useLoad(selected ? `/knowledge-bases/${selected}/documents` : null, 2500);
   const [preview, setPreview] = useState(null);
-  const [form] = Form.useForm();
   const [editorForm] = Form.useForm();
   const [libraryForm] = Form.useForm();
   const [editor, setEditor] = useState(null);
-  const [editingLibrary, setEditingLibrary] = useState(null);
+  const [libraryEditor, setLibraryEditor] = useState(null);
   const [savingDoc, setSavingDoc] = useState(false);
   const [savingLibrary, setSavingLibrary] = useState(false);
   const library = libraries.find((item) => item.id === selected);
@@ -119,44 +118,60 @@ function Knowledge() {
     } catch (error) { message.error(error.message); }
     finally { setSavingDoc(false); }
   }
+  function openLibraryEditor(item) {
+    libraryForm.setFieldsValue(item ? {
+      name: item.name, description: item.description, embedding_id: item.embedding_id,
+    } : { name: '', description: '', embedding_id: undefined });
+    setLibraryEditor(item || {});
+  }
   async function saveLibrary(body) {
     setSavingLibrary(true);
     try {
-      await api(`/knowledge-bases/${editingLibrary.id}`, { method: 'PATCH', body });
-      setEditingLibrary(null);
+      const editing = Boolean(libraryEditor.id);
+      const path = editing ? `/knowledge-bases/${libraryEditor.id}` : '/knowledge-bases';
+      const saved = await api(path, { method: editing ? 'PATCH' : 'POST', body });
+      setLibraryEditor(null);
       await reload();
-      message.success('知识库已更新');
+      if (!editing) setSelected(saved.id);
+      message.success(editing ? '知识库已更新' : '知识库已创建');
     } catch (error) { message.error(error.message); }
     finally { setSavingLibrary(false); }
   }
+  function removeLibrary(item) {
+    modal.confirm({
+      title: `删除「${item.name}」？`,
+      content: '会删除这个知识库及其中全部文档、FAQ 和向量。历史对话会保留，并解除与此知识库的关联。',
+      okText: '删除知识库', okButtonProps: { danger: true },
+      onOk: async () => {
+        try {
+          await api(`/knowledge-bases/${item.id}`, { method: 'DELETE' });
+          if (item.id === selected) setSelected(undefined);
+          await reload();
+          message.success('知识库已删除');
+        } catch (error) { message.error(error.message); throw error; }
+      },
+    });
+  }
   return <>
-    <Title level={2}>知识库</Title>
-    <Card title="创建知识库">
-      <Form form={form} layout="vertical" onFinish={(body) => action(async () => {
-        const library = await api('/knowledge-bases', { method: 'POST', body });
-        form.resetFields();
-        await reload();
-        setSelected(library.id);
-      })}>
-        <div className="fields">
-          <Form.Item name="name" label="名称" rules={[{ required: true }]}><Input /></Form.Item>
-          <Form.Item name="description" label="描述"><Input /></Form.Item>
-          <Form.Item name="embedding_id" label="Embedding 模型" rules={[{ required: true }]}>
-            <Select options={options(models.filter((model) => model.kind === 'embedding'))} />
-          </Form.Item>
+    {library ? <>
+      <Button type="link" className="library-back" onClick={() => {
+        setSelected(undefined);
+        action(reload);
+      }}>返回知识库</Button>
+      <div className="section-heading">
+        <div>
+          <Title level={2}>{library.name}</Title>
+          {library.description && <Text type="secondary">{library.description}</Text>}
         </div>
-        <Button type="primary" htmlType="submit">创建知识库</Button>
-      </Form>
-    </Card>
-    <Space wrap className="toolbar">
-      <Select value={selected} placeholder="选择知识库" options={options(libraries)} onChange={setSelected} style={{ width: 240 }} />
-      <Button disabled={!library} onClick={() => {
-        libraryForm.setFieldsValue({ name: library.name, description: library.description });
-        setEditingLibrary(library);
-      }}>编辑知识库</Button>
-    </Space>
-    {selected ? <Tabs key={selected} items={[
+        <Space wrap>
+          <Button onClick={() => openLibraryEditor(library)}>编辑知识库</Button>
+          <Button danger onClick={() => removeLibrary(library)}>删除知识库</Button>
+        </Space>
+      </div>
+      <Tabs key={selected} items={[
       { key: 'documents', label: '文档', children: <>
+      <div className="section-toolbar">
+      <Text type="secondary">文档会切片和检索，作为对话回答的依据。</Text>
       <Space wrap>
       <Button type="primary" onClick={() => {
         editorForm.setFieldsValue({ name: '', content: '' });
@@ -172,6 +187,7 @@ function Knowledge() {
         } catch (error) { onError(error); message.error(error.message); }
       }}><Button icon={<UploadOutlined />} disabled={!selected}>上传文档</Button></Upload>
       </Space>
+      </div>
 
     <Table rowKey="id" dataSource={docs} columns={[
       { title: '文件', dataIndex: 'name' },
@@ -189,17 +205,46 @@ function Knowledge() {
           await api(`/documents/${row.id}/retry`, { method: 'POST' });
           await reloadDocs();
         })}>重试</Button>}
-        <Button danger disabled={!['ready', 'failed'].includes(row.status)} onClick={() => modal.confirm({
-          title: `删除 ${row.name}？`, onOk: () => action(async () => {
-            await api(`/documents/${row.id}`, { method: 'DELETE' });
-            await reloadDocs();
-          }),
+        <Button danger disabled={row.status === 'processing'} onClick={() => modal.confirm({
+          title: `删除「${row.name}」？`,
+          content: '原文件及其索引会被删除。',
+          okText: '删除文档', okButtonProps: { danger: true },
+          onOk: async () => {
+            try {
+              await api(`/documents/${row.id}`, { method: 'DELETE' });
+              await reloadDocs();
+              message.success('文档已删除');
+            } catch (error) { message.error(error.message); throw error; }
+          },
         })}>删除</Button>
       </Space> },
     ]} />
       </> },
       { key: 'faq', label: 'FAQ', children: <FaqPanel key={selected} kbId={selected} /> },
-    ]} /> : <Empty description="请选择知识库" />}
+      ]} />
+    </> : <>
+      <div className="section-heading">
+        <div>
+          <Title level={2}>知识库</Title>
+          <Text type="secondary">每个知识库包含自己的文档和 FAQ。打开知识库后管理内容。</Text>
+        </div>
+        <Button type="primary" onClick={() => openLibraryEditor()}>新建知识库</Button>
+      </div>
+      <Table rowKey="id" dataSource={libraries}
+        locale={{ emptyText: <Empty description="暂无知识库" /> }}
+        columns={[
+          { title: '知识库', dataIndex: 'name', render: (name, item) =>
+            <Button type="link" className="library-name" onClick={() => setSelected(item.id)}>{name}</Button> },
+          { title: '描述', dataIndex: 'description', ellipsis: true, render: (value) => value || '—' },
+          { title: '文档', dataIndex: 'document_count', width: 85 },
+          { title: 'FAQ', dataIndex: 'faq_count', width: 85 },
+          { title: '操作', width: 215, render: (_, item) => <Space wrap>
+            <Button onClick={() => setSelected(item.id)}>打开</Button>
+            <Button onClick={() => openLibraryEditor(item)}>编辑</Button>
+            <Button danger onClick={() => removeLibrary(item)}>删除</Button>
+          </Space> },
+        ]} />
+    </>}
     <Modal title={editor?.id ? '编辑文档' : '新建文档'} open={Boolean(editor)}
       onOk={() => editorForm.submit()} onCancel={() => setEditor(null)}
       confirmLoading={savingDoc} closable={!savingDoc} cancelButtonProps={{ disabled: savingDoc }}
@@ -213,8 +258,8 @@ function Knowledge() {
         </Form.Item>
       </Form>
     </Modal>
-    <Modal title="编辑知识库" open={Boolean(editingLibrary)}
-      onOk={() => libraryForm.submit()} onCancel={() => setEditingLibrary(null)}
+    <Modal title={libraryEditor?.id ? '编辑知识库' : '新建知识库'} open={Boolean(libraryEditor)}
+      onOk={() => libraryForm.submit()} onCancel={() => setLibraryEditor(null)}
       confirmLoading={savingLibrary} closable={!savingLibrary} cancelButtonProps={{ disabled: savingLibrary }}
       mask={{ closable: !savingLibrary }} keyboard={!savingLibrary} forceRender okText="保存">
       <Form form={libraryForm} layout="vertical" disabled={savingLibrary} onFinish={saveLibrary}>
@@ -222,6 +267,10 @@ function Knowledge() {
           <Input maxLength={120} />
         </Form.Item>
         <Form.Item name="description" label="描述"><Input.TextArea rows={3} /></Form.Item>
+        {!libraryEditor?.id && <Form.Item name="embedding_id" label="Embedding 模型" rules={[{ required: true }]}>
+          <Select options={options(models.filter((model) => model.kind === 'embedding'))}
+            notFoundContent="请先在模型管理中添加 Embedding 模型" />
+        </Form.Item>}
       </Form>
     </Modal>
     <Drawer title={preview?.name} open={Boolean(preview)} onClose={() => setPreview(null)} size="large">
@@ -236,23 +285,24 @@ function FaqPanel({ kbId }) {
   const path = `/knowledge-bases/${kbId}/faqs`;
   const [items, reload] = useLoad(path);
   const [form] = Form.useForm();
-  const [editing, setEditing] = useState(null);
+  const [editor, setEditor] = useState(null);
+  const [testOpen, setTestOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [toggling, setToggling] = useState(null);
   const [testing, setTesting] = useState(false);
   const [result, setResult] = useState(undefined);
-  const { message } = App.useApp();
+  const { message, modal } = App.useApp();
 
   function reset() {
     form.resetFields();
-    setEditing(null);
+    setEditor(null);
   }
 
   async function save(values) {
     setSaving(true);
     try {
-      await api(editing ? `${path}/${editing}` : path, {
-        method: editing ? 'PUT' : 'POST',
+      await api(editor.id ? `${path}/${editor.id}` : path, {
+        method: editor.id ? 'PUT' : 'POST',
         body: { ...values, aliases: (values.aliases || '').split(/\r?\n/).map((line) => line.trim()).filter(Boolean) },
       });
       reset();
@@ -268,7 +318,6 @@ function FaqPanel({ kbId }) {
     try {
       await api(`${path}/${id}/status`, { method: 'PATCH', body: { enabled } });
       setResult(undefined);
-      if (editing === id) form.setFieldValue('enabled', enabled);
       await reload();
     } catch (error) { message.error(error.message); }
     finally { setToggling(null); }
@@ -283,7 +332,20 @@ function FaqPanel({ kbId }) {
   }
 
   return <Space orientation="vertical" style={{ width: '100%' }} size="middle">
-    <Card title={editing ? '编辑 FAQ' : '新增 FAQ'}>
+    <div className="section-toolbar">
+      <Text type="secondary">FAQ 是人工维护的标准问答。对话先匹配 FAQ，再检索文档。</Text>
+      <Space wrap>
+        <Button onClick={() => { setResult(undefined); setTestOpen(true); }}>命中测试</Button>
+        <Button type="primary" onClick={() => {
+          form.setFieldsValue({ question: '', aliases: '', answer: '', enabled: true });
+          setEditor({});
+        }}>新建 FAQ</Button>
+      </Space>
+    </div>
+    <Modal title={editor?.id ? '编辑 FAQ' : '新建 FAQ'} open={Boolean(editor)}
+      confirmLoading={saving} onOk={() => form.submit()} onCancel={reset}
+      closable={!saving} keyboard={!saving} mask={{ closable: !saving }}
+      cancelButtonProps={{ disabled: saving }} forceRender okText="保存">
       <Form form={form} layout="vertical" onFinish={save} initialValues={{ enabled: true }} disabled={saving}>
         <Form.Item name="question" label="标准问题" rules={[{ required: true, whitespace: true }]}>
           <Input maxLength={500} />
@@ -295,24 +357,34 @@ function FaqPanel({ kbId }) {
           <Input.TextArea rows={4} maxLength={10000} />
         </Form.Item>
         <Form.Item name="enabled" label="启用" valuePropName="checked"><Switch /></Form.Item>
-        <Space>
-          <Button type="primary" htmlType="submit" loading={saving}>保存 FAQ</Button>
-          {editing && <Button onClick={reset}>取消</Button>}
-        </Space>
       </Form>
-    </Card>
+    </Modal>
     <Table rowKey="id" dataSource={items} columns={[
       { title: '标准问题', dataIndex: 'question' },
       { title: '相似问法', dataIndex: 'aliases', render: (aliases) => aliases.join('、') || '—' },
       { title: '状态', render: (_, row) => <Switch aria-label={`启用 FAQ：${row.question}`} checked={row.enabled}
         checkedChildren="启用" unCheckedChildren="停用" disabled={saving || toggling !== null}
         loading={toggling === row.id} onChange={(enabled) => toggle(row.id, enabled)} /> },
-      { title: '操作', render: (_, row) => <Button disabled={saving || toggling !== null} onClick={() => {
-        setEditing(row.id);
-        form.setFieldsValue({ ...row, aliases: row.aliases.join('\n') });
-      }}>编辑</Button> },
+      { title: '操作', render: (_, row) => <Space wrap>
+        <Button disabled={saving || toggling !== null} onClick={() => {
+          setEditor(row);
+          form.setFieldsValue({ ...row, aliases: row.aliases.join('\n') });
+        }}>编辑</Button>
+        <Button danger disabled={saving || toggling !== null} onClick={() => modal.confirm({
+          title: '删除这条 FAQ？', content: row.question,
+          okText: '删除 FAQ', okButtonProps: { danger: true },
+          onOk: async () => {
+            try {
+              await api(`${path}/${row.id}`, { method: 'DELETE' });
+              setResult(undefined);
+              await reload();
+              message.success('FAQ 已删除');
+            } catch (error) { message.error(error.message); throw error; }
+          },
+        })}>删除</Button>
+      </Space> },
     ]} />
-    <Card title="FAQ 命中测试">
+    <Modal title="FAQ 命中测试" open={testOpen} onCancel={() => setTestOpen(false)} footer={null}>
       <Form layout="vertical" onFinish={test}>
         <Form.Item name="question" label="测试问题" rules={[{ required: true, whitespace: true }]}>
           <Input maxLength={500} />
@@ -326,7 +398,7 @@ function FaqPanel({ kbId }) {
         <p><Text strong>{result.question}</Text></p>
         <div style={{ whiteSpace: 'pre-wrap' }}>{result.answer}</div>
       </div>}
-    </Card>
+    </Modal>
   </Space>;
 }
 

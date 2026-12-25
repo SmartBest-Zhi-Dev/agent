@@ -16,7 +16,7 @@ from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, HttpUrl, StringConstraints
 from qdrant_client import QdrantClient
-from sqlalchemy import delete, select, update
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.orm import Session
 from starlette.concurrency import iterate_in_threadpool
 
@@ -24,10 +24,11 @@ from .chat.graph import build_graph
 from .chat.intent import classify_question
 from .config import ROOT, settings
 from .db import database, engine
+from .faq import collection_name as faq_collection
 from .faq import router as faq_router
-from .knowledge import delete_document, embeddings, index_pending
+from .knowledge import collection, delete_document, embeddings, index_pending, vector_lock
 from .model_configs import chat_model, credential
-from .models import Chunk, Conversation, Document, KnowledgeBase, LoginSession, Message, ModelConfig, Run
+from .models import Chunk, Conversation, Document, FAQ, KnowledgeBase, LoginSession, Message, ModelConfig, Run
 
 log = logging.getLogger(__name__)
 Db = Annotated[Session, Depends(database)]
@@ -184,7 +185,13 @@ def edit_model(model_id: int, data: ModelInput, db: Db):
 
 @api.get("/knowledge-bases")
 def list_knowledge(db: Db):
-    return list(db.scalars(select(KnowledgeBase).order_by(KnowledgeBase.id)))
+    document_count = select(func.count(Document.id)).where(Document.kb_id == KnowledgeBase.id).scalar_subquery()
+    faq_count = select(func.count(FAQ.id)).where(FAQ.kb_id == KnowledgeBase.id).scalar_subquery()
+    rows = db.execute(select(
+        KnowledgeBase.id, KnowledgeBase.name, KnowledgeBase.description, KnowledgeBase.embedding_id,
+        document_count.label("document_count"), faq_count.label("faq_count"),
+    ).order_by(KnowledgeBase.id))
+    return [dict(row) for row in rows.mappings()]
 
 
 @api.post("/knowledge-bases", status_code=201)
@@ -198,10 +205,43 @@ def add_knowledge(data: KnowledgeInput, db: Db):
 
 @api.patch("/knowledge-bases/{kb_id}")
 def edit_knowledge(kb_id: int, data: KnowledgeDetails, db: Db):
+    lock_library(db, kb_id)
     kb = find(db, KnowledgeBase, kb_id)
     kb.name, kb.description = data.name, data.description
     db.commit()
     return kb
+
+
+@api.delete("/knowledge-bases/{kb_id}")
+def remove_knowledge(kb_id: int, request: Request, db: Db):
+    lock_library(db, kb_id)
+    docs = list(db.scalars(select(Document).where(Document.kb_id == kb_id).with_for_update()))
+    if any(doc.status == "processing" for doc in docs):
+        raise HTTPException(409, "知识库有文档正在建立索引，请稍后再删除")
+    active = db.scalar(select(Run.id).join(Conversation, Run.conversation_id == Conversation.id).where(
+        Conversation.kb_id == kb_id, Run.status == "running",
+    ).limit(1))
+    if active:
+        raise HTTPException(409, "有对话正在使用该知识库，请稍后再删除")
+    paths = [settings.data_dir / "uploads" / doc.path for doc in docs]
+    db.execute(update(Conversation).where(Conversation.kb_id == kb_id).values(kb_id=None))
+    db.execute(delete(Document).where(Document.kb_id == kb_id))
+    db.execute(delete(KnowledgeBase).where(KnowledgeBase.id == kb_id))
+    client = request.app.state.qdrant
+    with vector_lock:
+        db.commit()
+        for name in (collection(kb_id), faq_collection(kb_id)):
+            try:
+                if client.collection_exists(name):
+                    client.delete_collection(name)
+            except Exception:
+                log.exception("Failed to remove Qdrant collection %s", name)
+    for path in paths:
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            log.exception("Failed to remove document file %s", path.name)
+    return {"ok": True}
 
 
 @api.get("/knowledge-bases/{kb_id}/documents")
@@ -342,8 +382,10 @@ def retry(doc_id: int, db: Db):
 
 @api.delete("/documents/{doc_id}")
 def remove_doc(doc_id: int, request: Request, db: Db):
-    doc = find(db, Document, doc_id)
-    if doc.status in {"pending", "processing"}:
+    doc = db.scalar(select(Document).where(Document.id == doc_id).with_for_update())
+    if doc is None:
+        raise HTTPException(404, "文档不存在")
+    if doc.status == "processing":
         raise HTTPException(409, "请等待文档处理完成")
     delete_document(db, request.app.state.qdrant, doc)
     return {"ok": True}
@@ -361,7 +403,7 @@ def conversations(db: Db):
 @api.post("/conversations", status_code=201)
 def create_conversation(data: ConversationInput, db: Db):
     if data.kb_id is not None:
-        find(db, KnowledgeBase, data.kb_id)
+        lock_library(db, data.kb_id)
     conversation = Conversation(kb_id=data.kb_id)
     db.add(conversation)
     db.commit()
@@ -436,6 +478,9 @@ async def close_stream_on_disconnect(iterator):
 
 @api.post("/conversations/{conversation_id}/runs")
 def run_chat(conversation_id: int, data: ChatInput, request: Request, db: Db):
+    kb_id = db.scalar(select(Conversation.kb_id).where(Conversation.id == conversation_id))
+    if kb_id is not None:
+        lock_library(db, kb_id)
     conversation = db.scalar(select(Conversation).where(Conversation.id == conversation_id).with_for_update())
     if not conversation:
         raise HTTPException(404, "会话不存在")
