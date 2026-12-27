@@ -1,13 +1,15 @@
 import React, { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
-  App, Alert, Button, Card, ConfigProvider, Drawer, Empty, Form, Input,
-  Layout, List, Menu, Modal, Select, Space, Switch, Table, Tabs, Tag, Typography, Upload,
+  App, Alert, Button, Card, ConfigProvider, Drawer, Empty, Form, Grid, Input,
+  Layout, List, Menu, Modal, Pagination, Select, Space, Switch, Table, Tabs, Tag, Typography, Upload,
 } from 'antd';
-import { AppstoreOutlined, DatabaseOutlined, MessageOutlined, UploadOutlined } from '@ant-design/icons';
+import { MenuFoldOutlined, MenuUnfoldOutlined, HistoryOutlined, BugOutlined, SettingOutlined, SendOutlined, AppstoreOutlined, PlusOutlined, DatabaseOutlined, DownloadOutlined, MessageOutlined, UploadOutlined } from '@ant-design/icons';
 import zhCN from 'antd/locale/zh_CN';
 import Markdown from 'react-markdown';
-import { api, stream } from './api.js';
+import { api, request, stream } from './api.js';
+import { ChunkPreview, ChunkSettings, RetrievalPanel, SettingsPanel, strategyName } from './KnowledgeTools.jsx';
+import AssistantSettings, { Portrait } from './AssistantSettings.jsx';
 import './style.css';
 
 const { Title, Text } = Typography;
@@ -41,13 +43,23 @@ function Models() {
   const [testing, setTesting] = useState(null);
   const [saving, setSaving] = useState(false);
   const [editing, setEditing] = useState(null);
+  function edit(row) {
+    setEditing(row.id);
+    form.resetFields();
+    form.setFieldsValue(row);
+    requestAnimationFrame(() => {
+      form.scrollToField('model', { block: 'center', focus: true });
+      form.getFieldInstance('model')?.select();
+    });
+  }
   async function save(body) {
     setSaving(true);
     try {
       await api(editing ? `/models/${editing}` : '/models', { method: editing ? 'PATCH' : 'POST', body });
+      message.success(editing ? '模型已更新' : '模型已添加');
       setEditing(null);
       form.resetFields();
-      await reload();
+      await reload().catch((error) => message.error(`列表刷新失败：${error.message}`));
     } catch (error) { message.error(error.message); }
     finally { setSaving(false); }
   }
@@ -62,7 +74,7 @@ function Models() {
   return <>
     <Title level={2}>模型管理</Title>
     <Card title={editing ? "编辑模型" : "添加模型"}>
-      <Form form={form} layout="vertical" onFinish={save} initialValues={{ base_url: 'http://localhost:11434/v1', kind: 'chat' }}>
+      <Form form={form} layout="vertical" onFinish={save} scrollToFirstError initialValues={{ base_url: 'http://localhost:11434/v1', kind: 'chat' }}>
         <div className="fields">
           <Form.Item name="name" label="名称" rules={[{ required: true }]}><Input /></Form.Item>
           <Form.Item name="kind" label="用途"><Select options={Object.entries(kinds).map(([value, label]) => ({ value, label }))} /></Form.Item>
@@ -71,7 +83,7 @@ function Models() {
           <Form.Item name="key_env" label="凭据环境变量"><Input placeholder="本地 Ollama 可留空" /></Form.Item>
         </div>
         <Space>
-          <Button type="primary" htmlType="submit" loading={saving}>保存模型</Button>
+          <Button type="primary" htmlType="submit" loading={saving}>{editing ? '保存修改' : '保存模型'}</Button>
           {editing && <Button disabled={saving} onClick={() => { setEditing(null); form.resetFields(); }}>取消</Button>}
         </Space>
       </Form>
@@ -80,18 +92,24 @@ function Models() {
       { title: '名称', dataIndex: 'name' }, { title: '用途', dataIndex: 'kind', render: (value) => kinds[value] },
       { title: '模型名', dataIndex: 'model' }, { title: '接口地址', dataIndex: 'base_url' },
       { title: '操作', render: (_, row) => <Space>
-        <Button onClick={() => { setEditing(row.id); form.setFieldsValue(row); }}>编辑</Button>
+        <Button disabled={saving || editing === row.id} onClick={() => edit(row)}>编辑</Button>
         <Button onClick={() => test(row.id)} loading={testing === row.id}>测试</Button>
       </Space> },
     ]} />
   </>;
 }
 
-function Knowledge() {
+function Knowledge({ route }) {
   const [models] = useLoad('/models');
   const [libraries, reload] = useLoad('/knowledge-bases');
-  const [selected, setSelected] = useState();
-  const [docs, reloadDocs] = useLoad(selected ? `/knowledge-bases/${selected}/documents` : null, 2500);
+  const [, id, tab] = route.split('/');
+  const selected = Number(id) || undefined;
+  const setSelected = (key, section = 'documents') => {
+    window.location.hash = key ? `/knowledge/${key}/${section}` : '/knowledge';
+  };
+  const [config, setConfig] = useState(null);
+  const [previewing, setPreviewing] = useState(false);
+  const [docs, reloadDocs] = useLoad(selected && tab === 'documents' ? `/knowledge-bases/${selected}/documents` : null, 2500);
   const [preview, setPreview] = useState(null);
   const [editorForm] = Form.useForm();
   const [libraryForm] = Form.useForm();
@@ -99,22 +117,67 @@ function Knowledge() {
   const [libraryEditor, setLibraryEditor] = useState(null);
   const [savingDoc, setSavingDoc] = useState(false);
   const [savingLibrary, setSavingLibrary] = useState(false);
+  const [exporting, setExporting] = useState(null);
   const library = libraries.find((item) => item.id === selected);
+  const legacyApi = library && !('chunk_config' in library);
   const { message, modal } = App.useApp();
   async function action(callback) {
     try { return await callback(); }
     catch (error) { message.error(error.message); }
   }
+  async function downloadLibrary(item) {
+    setExporting(item.id);
+    try {
+      const response = await request(`/knowledge-bases/${item.id}/export`);
+      const url = URL.createObjectURL(await response.blob());
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `${item.name.replace(/[\\/:*?"<>|]/g, '_')}-知识库.zip`;
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 60000);
+    } catch (error) { message.error(error.message); }
+    finally { setExporting(null); }
+  }
+  function exportButton(item) {
+    return <Button icon={<DownloadOutlined />} loading={exporting === item.id}
+      disabled={exporting !== null && exporting !== item.id} onClick={() => downloadLibrary(item)}>导出</Button>;
+  }
+  function fileData() {
+    const data = new FormData();
+    if (config) data.append('config', JSON.stringify(config));
+    if (editor.file) data.append('file', editor.file);
+    else if (editor.rebuild) data.append('doc_id', editor.id);
+    else {
+      const { name, content } = editorForm.getFieldsValue();
+      data.append('file', new File([content], /\.(txt|md)$/i.test(name) ? name : name + '.md'));
+    }
+    return data;
+  }
+  async function previewDocument() {
+    if (!editor.file && !editor.rebuild && !await editorForm.validateFields().catch(() => null)) return;
+    setPreviewing(true);
+    try {
+      const data = await api(`/knowledge-bases/${selected}/preview`, { method: 'POST', body: fileData() });
+      setPreview({ name: editor.name || editorForm.getFieldValue('name'), ...data });
+    } catch (error) { message.error(error.message); }
+    finally { setPreviewing(false); }
+  }
   async function saveDocument(body) {
     setSavingDoc(true);
     try {
-      const path = editor.id
-        ? `/documents/${editor.id}/content`
-        : `/knowledge-bases/${editor.kbId}/documents/text`;
-      await api(path, { method: editor.id ? 'PUT' : 'POST', body });
+      const base = `/knowledge-bases/${selected}/documents`;
+      if (editor.rebuild) {
+        await api(`/documents/${editor.id}/rebuild`, { method: 'POST', body: { chunk_config: config } });
+      } else if (editor.file) {
+        await api(base, { method: 'POST', body: fileData() });
+      } else {
+        await api(editor.id ? `/documents/${editor.id}/content` : base + '/text', {
+          method: editor.id ? 'PUT' : 'POST', body: { ...body, chunk_config: config },
+        });
+      }
       setEditor(null);
       await reloadDocs();
-      message.success('文档已保存');
+      message.success(editor.rebuild ? '已提交重新分块任务' : '文档已保存');
     } catch (error) { message.error(error.message); }
     finally { setSavingDoc(false); }
   }
@@ -164,43 +227,53 @@ function Knowledge() {
           {library.description && <Text type="secondary">{library.description}</Text>}
         </div>
         <Space wrap>
+          {exportButton(library)}
           <Button onClick={() => openLibraryEditor(library)}>编辑知识库</Button>
           <Button danger onClick={() => removeLibrary(library)}>删除知识库</Button>
         </Space>
       </div>
-      <Tabs key={selected} items={[
+      {legacyApi && <Alert type="warning" showIcon title="后端仍是旧版本，请重启后端并刷新页面后再使用分块设置和检索测试。" />}
+      <Tabs key={selected} activeKey={tab} onChange={key => setSelected(selected, key)} items={[
       { key: 'documents', label: '文档', children: <>
       <div className="section-toolbar">
       <Text type="secondary">文档会切片和检索，作为对话回答的依据。</Text>
       <Space wrap>
       <Button type="primary" onClick={() => {
+        setConfig(null);
         editorForm.setFieldsValue({ name: '', content: '' });
         setEditor({ kbId: selected });
       }}>新建文档</Button>
-      <Upload accept=".txt,.md,.pdf,.docx" showUploadList={false} disabled={!selected} customRequest={async ({ file, onSuccess, onError }) => {
-        const data = new FormData();
-        data.append('file', file);
-        try {
-          const result = await api(`/knowledge-bases/${selected}/documents`, { method: 'POST', body: data });
-          onSuccess(result);
-          await reloadDocs();
-        } catch (error) { onError(error); message.error(error.message); }
+      <Upload accept=".txt,.md,.pdf,.docx" showUploadList={false} beforeUpload={file => {
+        setConfig(null);
+        setEditor({ file, name: file.name });
+        return false;
       }}><Button icon={<UploadOutlined />} disabled={!selected}>上传文档</Button></Upload>
       </Space>
       </div>
 
     <Table rowKey="id" dataSource={docs} columns={[
       { title: '文件', dataIndex: 'name' },
-      { title: '状态', dataIndex: 'status', render: (value, row) => <><Tag>{states[value]}</Tag>{row.error}</> },
+      { title: '分块方式', render: (_, row) => row.chunk_count ? strategyName(row.applied_config?.detected) : '—' },
+      { title: '切片数', dataIndex: 'chunk_count' },
+      { title: '状态', dataIndex: 'status', render: (value, row) => <><Tag>{states[value]}</Tag>{row.error}{value !== 'ready' && row.chunk_count > 0 && '（原切片仍可检索）'}</> },
       { title: '操作', render: (_, row) => <Space wrap>
         {/\.(txt|md)$/i.test(row.name) && <Button disabled={row.status === 'processing'} onClick={() => action(async () => {
           const fields = await api(`/documents/${row.id}/content`);
+          setConfig(row.chunk_config || null);
           editorForm.setFieldsValue(fields);
           setEditor({ id: row.id, kbId: selected });
         })}>编辑</Button>}
-        <Button disabled={row.status !== 'ready'} onClick={() => action(async () => {
-          setPreview({ name: row.name, chunks: await api(`/documents/${row.id}/chunks`) });
+        <Button disabled={legacyApi ? row.status !== 'ready' : !row.chunk_count} onClick={() => action(async () => {
+          setPreview({ name: row.name, strategy: row.applied_config?.detected, chunks: await api(`/documents/${row.id}/chunks`) });
         })}>查看切片</Button>
+        <Button disabled={legacyApi || ['processing', 'pending'].includes(row.status)} onClick={() => {
+          setConfig(row.chunk_config || null);
+          setEditor({ id: row.id, name: row.name, rebuild: true });
+        }}>重新分块</Button>
+        <Button disabled={legacyApi || row.status !== 'ready'} onClick={() => action(async () => {
+          await api(`/documents/${row.id}/rebuild?reembed=true`, { method: 'POST', body: {} });
+          await reloadDocs();
+        })}>重新索引</Button>
         {row.status === 'failed' && <Button onClick={() => action(async () => {
           await api(`/documents/${row.id}/retry`, { method: 'POST' });
           await reloadDocs();
@@ -221,6 +294,8 @@ function Knowledge() {
     ]} />
       </> },
       { key: 'faq', label: 'FAQ', children: <FaqPanel key={selected} kbId={selected} /> },
+      { key: 'retrieval', label: '检索测试', children: <RetrievalPanel key={JSON.stringify(library.retrieval_config)} library={library} /> },
+      { key: 'settings', label: '知识库设置', children: <SettingsPanel library={library} reload={reload} model={models.find(m => m.id === library.embedding_id)} /> },
       ]} />
     </> : <>
       <div className="section-heading">
@@ -238,26 +313,35 @@ function Knowledge() {
           { title: '描述', dataIndex: 'description', ellipsis: true, render: (value) => value || '—' },
           { title: '文档', dataIndex: 'document_count', width: 85 },
           { title: 'FAQ', dataIndex: 'faq_count', width: 85 },
-          { title: '操作', width: 215, render: (_, item) => <Space wrap>
+          { title: '操作', width: 310, render: (_, item) => <Space wrap>
             <Button onClick={() => setSelected(item.id)}>打开</Button>
+            {exportButton(item)}
             <Button onClick={() => openLibraryEditor(item)}>编辑</Button>
             <Button danger onClick={() => removeLibrary(item)}>删除</Button>
           </Space> },
         ]} />
     </>}
-    <Modal title={editor?.id ? '编辑文档' : '新建文档'} open={Boolean(editor)}
-      onOk={() => editorForm.submit()} onCancel={() => setEditor(null)}
-      confirmLoading={savingDoc} closable={!savingDoc} cancelButtonProps={{ disabled: savingDoc }}
-      mask={{ closable: !savingDoc }} keyboard={!savingDoc} forceRender width={760} okText="保存">
-      <Form form={editorForm} layout="vertical" disabled={savingDoc} onFinish={saveDocument}>
-        <Form.Item name="name" label="文档名称" rules={[{ required: true, whitespace: true }]}>
-          <Input maxLength={255} placeholder="例如 服务说明.md" />
-        </Form.Item>
-        <Form.Item name="content" label="正文" rules={[{ required: true, whitespace: true }]}>
-          <Input.TextArea rows={14} maxLength={200000} placeholder="输入文本或 Markdown" />
-        </Form.Item>
+    {editor && library && <Modal title={editor.rebuild ? '重新分块' : editor.file ? '上传文档' : editor.id ? '编辑文档' : '新建文档'}
+      open onCancel={() => setEditor(null)} closable={!savingDoc && !previewing} mask={{ closable: false }}
+      keyboard={!savingDoc && !previewing} width={780} footer={<Space wrap>
+        <Button disabled={savingDoc || previewing} onClick={() => setEditor(null)}>取消</Button>
+        <Button loading={previewing} disabled={legacyApi || savingDoc} onClick={previewDocument}>预览切片</Button>
+        <Button type="primary" loading={savingDoc} disabled={previewing} onClick={() => editorForm.submit()}>
+          {editor.rebuild ? '确认重新分块' : '保存并索引'}
+        </Button>
+      </Space>}>
+      <Form form={editorForm} layout="vertical" disabled={savingDoc || previewing} onFinish={saveDocument}>
+        {editor.file || editor.rebuild ? <Typography.Paragraph>{editor.name}</Typography.Paragraph> : <>
+          <Form.Item name="name" label="文档名称" rules={[{ required: true, whitespace: true }]}>
+            <Input maxLength={255} placeholder="例如 服务说明.md" />
+          </Form.Item>
+          <Form.Item name="content" label="正文" rules={[{ required: true, whitespace: true }]}>
+            <Input.TextArea rows={10} maxLength={200000} placeholder="输入文本或 Markdown" />
+          </Form.Item>
+        </>}
+        {!legacyApi && <ChunkSettings inherit library={library} value={config} onChange={setConfig} />}
       </Form>
-    </Modal>
+    </Modal>}
     <Modal title={libraryEditor?.id ? '编辑知识库' : '新建知识库'} open={Boolean(libraryEditor)}
       onOk={() => libraryForm.submit()} onCancel={() => setLibraryEditor(null)}
       confirmLoading={savingLibrary} closable={!savingLibrary} cancelButtonProps={{ disabled: savingLibrary }}
@@ -273,11 +357,7 @@ function Knowledge() {
         </Form.Item>}
       </Form>
     </Modal>
-    <Drawer title={preview?.name} open={Boolean(preview)} onClose={() => setPreview(null)} size="large">
-      <List dataSource={preview?.chunks || []} renderItem={(chunk) => <List.Item>
-        <div><Text strong>切片 {chunk.position + 1}{chunk.page ? ` · 第 ${chunk.page} 页` : ''}</Text><p>{chunk.text}</p></div>
-      </List.Item>} />
-    </Drawer>
+    {preview && <ChunkPreview preview={preview} close={() => setPreview(null)} />}
   </>;
 }
 
@@ -293,22 +373,38 @@ function FaqPanel({ kbId }) {
   const [result, setResult] = useState(undefined);
   const { message, modal } = App.useApp();
 
-  function reset() {
-    form.resetFields();
-    setEditor(null);
+  const [page, setPage] = useState(1);
+  const size = 10;
+  const lastPage = (count) => Math.ceil(count / size) || 1;
+  const current = Math.min(page, lastPage(items.length));
+  const rows = [...items].reverse().slice((current - 1) * size, current * size);
+  const busy = saving || toggling !== null;
+
+  function edit(row = {}, count = items.length) {
+    if (!row.id) setPage(lastPage(count));
+    setEditor(row);
+    form.setFieldsValue({
+      question: row.question || '', answer: row.answer || '',
+      aliases: (row.aliases || []).join('\n'), enabled: row.enabled ?? true,
+    });
+    requestAnimationFrame(() => form.scrollToField('question', { block: 'center', focus: true }));
   }
 
-  async function save(values) {
+  async function save(again = false) {
+    const values = await form.validateFields().catch(() => null);
+    if (!values) return;
     setSaving(true);
     try {
       await api(editor.id ? `${path}/${editor.id}` : path, {
         method: editor.id ? 'PUT' : 'POST',
         body: { ...values, aliases: (values.aliases || '').split(/\r?\n/).map((line) => line.trim()).filter(Boolean) },
       });
-      reset();
       setResult(undefined);
-      await reload();
+      setEditor(null);
+      if (!editor.id) setPage(lastPage(items.length + 1));
       message.success('FAQ 已保存');
+      await reload();
+      if (again) edit({}, items.length + 1);
     } catch (error) { message.error(error.message); }
     finally { setSaving(false); }
   }
@@ -331,59 +427,72 @@ function FaqPanel({ kbId }) {
     finally { setTesting(false); }
   }
 
+  const editorFields = editor && <div className="faq-editor">
+    <div className="fields">
+      <div>
+        <Form.Item name="question" label="标准问题" rules={[{ required: true, whitespace: true, message: '请输入标准问题' }]}>
+          <Input maxLength={500} placeholder="输入问题" />
+        </Form.Item>
+        <Form.Item name="aliases" label="相似问法（选填）" rules={[{ validator: (_, value = '') => {
+          const lines = value.split('\n').map(line => line.trim()).filter(Boolean);
+          return lines.length > 10 || lines.some(line => line.length > 500)
+            ? Promise.reject(new Error('最多 10 条，每条最多 500 字')) : Promise.resolve();
+        } }]}>
+          <Input.TextArea autoSize={{ minRows: 2, maxRows: 8 }} placeholder="每行一条，最多 10 条" />
+        </Form.Item>
+      </div>
+      <Form.Item name="answer" label="标准答案" rules={[{ required: true, whitespace: true, message: '请输入标准答案' }]}>
+        <Input.TextArea autoSize={{ minRows: 6, maxRows: 16 }} maxLength={10000} placeholder="输入答案" />
+      </Form.Item>
+    </div>
+    <Space wrap>
+      <Form.Item name="enabled" valuePropName="checked" noStyle>
+        <Switch aria-label="启用当前 FAQ" checkedChildren="启用" unCheckedChildren="停用" />
+      </Form.Item>
+      <Button type="primary" loading={saving} onClick={() => save()}>保存</Button>
+      {!editor.id && <Button onClick={() => save(true)}>保存并继续</Button>}
+      <Button onClick={() => setEditor(null)}>取消</Button>
+    </Space>
+  </div>;
+
   return <Space orientation="vertical" style={{ width: '100%' }} size="middle">
     <div className="section-toolbar">
-      <Text type="secondary">FAQ 是人工维护的标准问答。对话先匹配 FAQ，再检索文档。</Text>
-      <Space wrap>
-        <Button onClick={() => { setResult(undefined); setTestOpen(true); }}>命中测试</Button>
-        <Button type="primary" onClick={() => {
-          form.setFieldsValue({ question: '', aliases: '', answer: '', enabled: true });
-          setEditor({});
-        }}>新建 FAQ</Button>
-      </Space>
+      <Text type="secondary">对话先匹配 FAQ，再检索文档。</Text>
+      <Button onClick={() => { setResult(undefined); setTestOpen(true); }}>命中测试</Button>
     </div>
-    <Modal title={editor?.id ? '编辑 FAQ' : '新建 FAQ'} open={Boolean(editor)}
-      confirmLoading={saving} onOk={() => form.submit()} onCancel={reset}
-      closable={!saving} keyboard={!saving} mask={{ closable: !saving }}
-      cancelButtonProps={{ disabled: saving }} forceRender okText="保存">
-      <Form form={form} layout="vertical" onFinish={save} initialValues={{ enabled: true }} disabled={saving}>
-        <Form.Item name="question" label="标准问题" rules={[{ required: true, whitespace: true }]}>
-          <Input maxLength={500} />
-        </Form.Item>
-        <Form.Item name="aliases" label="相似问法" extra="每行一条，最多 10 条">
-          <Input.TextArea autoSize={{ minRows: 2, maxRows: 8 }} />
-        </Form.Item>
-        <Form.Item name="answer" label="标准答案" rules={[{ required: true, whitespace: true }]}>
-          <Input.TextArea rows={4} maxLength={10000} />
-        </Form.Item>
-        <Form.Item name="enabled" label="启用" valuePropName="checked"><Switch /></Form.Item>
-      </Form>
-    </Modal>
-    <Table rowKey="id" dataSource={items} columns={[
-      { title: '标准问题', dataIndex: 'question' },
-      { title: '相似问法', dataIndex: 'aliases', render: (aliases) => aliases.join('、') || '—' },
-      { title: '状态', render: (_, row) => <Switch aria-label={`启用 FAQ：${row.question}`} checked={row.enabled}
-        checkedChildren="启用" unCheckedChildren="停用" disabled={saving || toggling !== null}
-        loading={toggling === row.id} onChange={(enabled) => toggle(row.id, enabled)} /> },
-      { title: '操作', render: (_, row) => <Space wrap>
-        <Button disabled={saving || toggling !== null} onClick={() => {
-          setEditor(row);
-          form.setFieldsValue({ ...row, aliases: row.aliases.join('\n') });
-        }}>编辑</Button>
-        <Button danger disabled={saving || toggling !== null} onClick={() => modal.confirm({
-          title: '删除这条 FAQ？', content: row.question,
-          okText: '删除 FAQ', okButtonProps: { danger: true },
-          onOk: async () => {
-            try {
-              await api(`${path}/${row.id}`, { method: 'DELETE' });
-              setResult(undefined);
-              await reload();
-              message.success('FAQ 已删除');
-            } catch (error) { message.error(error.message); throw error; }
-          },
-        })}>删除</Button>
-      </Space> },
-    ]} />
+    <Form form={form} layout="vertical" name={`faq-${kbId}`} disabled={saving}>
+      {rows.map(row => editor?.id === row.id
+        ? <div key={row.id}>{editorFields}</div>
+        : <div className="faq-row" key={row.id}>
+          <div>
+            <Text strong>{row.question}</Text>
+            {row.aliases.length > 0 && <div><Text type="secondary">相似问法：{row.aliases.join('、')}</Text></div>}
+          </div>
+          <div className="faq-answer">{row.answer}</div>
+          <Space wrap>
+            <Switch aria-label={`启用 FAQ：${row.question}`} checked={row.enabled}
+              checkedChildren="启用" unCheckedChildren="停用" disabled={busy || !!editor}
+              loading={toggling === row.id} onChange={(enabled) => toggle(row.id, enabled)} />
+            <Button disabled={busy || !!editor} onClick={() => edit(row)}>编辑</Button>
+            <Button danger disabled={busy || !!editor} onClick={() => modal.confirm({
+              title: '删除这条 FAQ？', content: row.question,
+              okText: '删除 FAQ', okButtonProps: { danger: true },
+              onOk: async () => {
+                try {
+                  await api(`${path}/${row.id}`, { method: 'DELETE' });
+                  setResult(undefined);
+                  await reload();
+                  message.success('FAQ 已删除');
+                } catch (error) { message.error(error.message); throw error; }
+              },
+            })}>删除</Button>
+          </Space>
+        </div>)}
+      {!editor?.id && editorFields}
+      {!editor && <Button block type="dashed" icon={<PlusOutlined />} disabled={busy} onClick={() => edit()}>添加 FAQ</Button>}
+    </Form>
+    <Pagination current={current} pageSize={size} total={items.length} hideOnSinglePage
+      disabled={busy || !!editor} showSizeChanger={false} onChange={setPage} />
     <Modal title="FAQ 命中测试" open={testOpen} onCancel={() => setTestOpen(false)} footer={null}>
       <Form layout="vertical" onFinish={test}>
         <Form.Item name="question" label="测试问题" rules={[{ required: true, whitespace: true }]}>
@@ -404,12 +513,14 @@ function FaqPanel({ kbId }) {
 
 function Chat() {
   const [sessions, reload] = useLoad('/conversations');
-  const [models] = useLoad('/models');
-  const [libraries] = useLoad('/knowledge-bases');
+  const [assistant] = useLoad('/assistant');
   const [sessionId, setSessionId] = useState();
-  const [libraryId, setLibraryId] = useState();
-  const [modelId, setModelId] = useState();
-  const [intentModelId, setIntentModelId] = useState();
+  const [debug, setDebug] = useState(false);
+  const [trace, setTrace] = useState(null);
+  const transcript = React.useRef(null);
+  const wide = Grid.useBreakpoint().lg;
+  const [hideHistory, setHideHistory] = useState(false);
+  const [drawerOpen, setDrawerOpen] = useState(false);
   const [history] = useLoad(sessionId ? `/conversations/${sessionId}/messages` : null);
   const [question, setQuestion] = useState('');
   const [current, setCurrent] = useState(null);
@@ -417,34 +528,38 @@ function Chat() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [sources, setSources] = useState(null);
-  const active = sessions.find((item) => item.id === sessionId);
-  const library = libraries.find((item) => item.id === active?.kb_id);
   function switchSession(id) {
+    setDrawerOpen(false);
     setSessionId(id);
+    setTrace(null);
     setLoadedHistory(null);
     setQuestion('');
     setCurrent(null);
     setError('');
     setIntent('');
   }
-  async function send(retryMessageId) {
-    if (busy || (!question.trim() && !retryMessageId)) return;
+  async function send(retryMessageId, text = question) {
+    if (busy || (!text.trim() && !retryMessageId)) return;
     setBusy(true);
+    setTrace(null);
     setError('');
     setIntent('');
     let id = sessionId;
     try {
       if (!id) {
-        const conversation = await api('/conversations', { method: 'POST', body: { kb_id: libraryId } });
+        const conversation = await api('/conversations', { method: 'POST', body: {} });
         id = conversation.id;
         setSessionId(id);
       }
-      setCurrent({ question: retryMessageId ? '' : question.trim(), answer: '' });
+      setCurrent({ question: retryMessageId ? '' : text.trim(), answer: '' });
       await stream(`/conversations/${id}/runs`, {
-        question, model_id: modelId, intent_model_id: intentModelId,
+        question: text,
         retry_message_id: retryMessageId, request_key: crypto.randomUUID(),
       }, (type, data) => {
         if (type === 'token') setCurrent((value) => ({ ...value, answer: value.answer + data.text }));
+        if (type === 'models') setTrace(data);
+        if (type === 'done') setTrace(old => old && ({ ...old, ...data }));
+        if (type === 'citations') setTrace(old => old && ({ ...old, citations: data }));
         if (type === 'intent') setIntent(data.intent);
       });
       setQuestion('');
@@ -461,53 +576,135 @@ function Chat() {
   }
   const [loadedHistory, setLoadedHistory] = useState(null);
   const messages = loadedHistory && loadedHistory.id === sessionId ? loadedHistory.items : history;
+  useEffect(() => {
+    if (transcript.current) transcript.current.scrollTop = transcript.current.scrollHeight;
+  }, [messages.length, current?.answer]);
   const last = messages.at(-1);
+  const historyPanel = <>
+    <Button block icon={<PlusOutlined />} onClick={() => switchSession(undefined)} disabled={busy}>新建对话</Button>
+    <div className="history-label">历史会话</div>
+    <div className="history-scroll">
+      {sessions.length ? sessions.map(item => <button className="session-link" key={item.id}
+        title={item.title} aria-current={item.id === sessionId ? 'true' : undefined}
+        disabled={busy} onClick={() => switchSession(item.id)}>{item.title}</button>)
+        : <Text type="secondary">暂无会话</Text>}
+    </div>
+  </>;
+  const toggleHistory = () => wide ? setHideHistory(v => !v) : setDrawerOpen(true);
+  function renderMessage(item, key) {
+    const user = item.role === 'user';
+    return <article key={key} className={item.role} aria-label={user ? '你' : assistant.name}>
+      {!user && <Portrait src={assistant.avatar} size={32} />}
+      <div className="message-body">
+        <Markdown>{item.content}</Markdown>
+        {assistant.show_sources !== false && item.citations?.length > 0 &&
+          <Button size="small" onClick={() => setSources(item.citations)}>查看引用</Button>}
+      </div>
+    </article>;
+  }
   return <>
-    <Title level={2}>对话</Title>
     <div className="chat-grid">
-      <Card title="会话" extra={<Button onClick={() => switchSession(undefined)} disabled={busy}>新建</Button>}>
-        <Menu selectedKeys={sessionId ? [String(sessionId)] : []} items={sessions.map((item) => ({
-          key: String(item.id), label: item.title, disabled: busy,
-        }))} onSelect={({ key }) => switchSession(Number(key))} />
-      </Card>
-      <Card title={active?.title || '新对话'}>
-        <Space wrap className="toolbar">
-          {sessionId ? <Tag>{library?.name || '未选择知识库'}</Tag> : <Select allowClear placeholder="选择知识库" value={libraryId} onChange={setLibraryId} options={options(libraries)} disabled={busy} style={{ width: 175 }} />}
-          <Select allowClear placeholder="默认对话模型" value={modelId} onChange={setModelId} options={options(models.filter((model) => model.kind === 'chat'))} disabled={busy} style={{ width: 175 }} />
-          <Select allowClear placeholder="默认意图模型" value={intentModelId} onChange={setIntentModelId} options={options(models.filter((model) => model.kind === 'intent'))} disabled={busy} style={{ width: 175 }} />
-        </Space>
-        <div className="transcript" aria-live="polite">
-          {!messages.length && !current && <Empty description="发送消息开始对话" />}
-          {messages.map((item) => <article key={item.id} className={item.role}>
-            <Text strong>{item.role === 'user' ? '你' : '助手'}</Text>
-            <Markdown>{item.content}</Markdown>
-            {item.citations?.length > 0 && <Button onClick={() => setSources(item.citations)}>查看引用</Button>}
-          </article>)}
-          {current?.question && <article className="user"><Text strong>你</Text><p>{current.question}</p></article>}
-          {current && <article><Text strong>助手</Text><Markdown>{current.answer || '正在处理…'}</Markdown></article>}
+      {wide && !hideHistory && <aside className="session-panel">{historyPanel}</aside>}
+      <Drawer title="会话" placement="left" size={280} open={!wide && drawerOpen}
+        onClose={() => setDrawerOpen(false)} styles={{ body: { display: 'flex', flexDirection: 'column' } }}>
+        {historyPanel}
+      </Drawer>
+      <Card className="chat-panel" title={<div className="chat-heading">
+        <Button type="text" aria-label={wide && !hideHistory ? '收起历史会话' : '展开历史会话'}
+          icon={wide ? (hideHistory ? <MenuUnfoldOutlined /> : <MenuFoldOutlined />) : <HistoryOutlined />} onClick={toggleHistory} />
+        <span>{assistant.name || '助手'}</span>
+      </div>}
+        extra={<Space>
+          <Button type="text" aria-label="调试" icon={<BugOutlined />} onClick={() => setDebug(true)}>{wide ? '调试' : null}</Button>
+          <Button type="text" aria-label="助手设置" icon={<SettingOutlined />} href="#/assistant" disabled={busy} />
+        </Space>}>
+        <div className="transcript" aria-live="polite" ref={transcript}>
+          {!messages.length && !current && !sessionId && <div className="chat-welcome">
+            <Portrait src={assistant.avatar} size={64} />
+            <Title level={3}>你好，我是{assistant.name || '助手'}</Title>
+            <Typography.Paragraph type="secondary">{assistant.welcome}</Typography.Paragraph>
+            <Space wrap>{assistant.suggestions?.map((text, i) =>
+              <Button key={i} shape="round" disabled={busy} onClick={() => send(undefined, text)}>{text}</Button>)}</Space>
+          </div>}
+          {messages.map(item => renderMessage(item, item.id))}
+          {current?.question && renderMessage({ role: 'user', content: current.question }, 'sending')}
+          {current && renderMessage({ role: 'assistant', content: current.answer || '正在处理…' }, 'reply')}
         </div>
-        {intent && <Tag>意图：{intent}</Tag>}
-        {error && <Alert type="error" showIcon message={error} />}
-        <Input.TextArea aria-label="消息" placeholder="输入消息" rows={3} value={question} disabled={busy} onChange={(e) => setQuestion(e.target.value)} />
-        <Space className="toolbar">
-          <Button type="primary" loading={busy} disabled={!question.trim()} onClick={() => send()}>发送</Button>
-          {last?.role === 'user' && !busy && <Button onClick={() => send(last.id)}>重试上一条</Button>}
-        </Space>
+        <div className="chat-footer">
+        {assistant.show_intent && intent && <Tag>意图：{intent}</Tag>}
+        {error && <Alert type="error" showIcon title={error} />}
+        <div className="composer">
+          <Input.TextArea aria-label="消息" placeholder={wide ? '输入消息，Enter 发送，Shift + Enter 换行' : '输入消息'}
+            autoSize={{ minRows: 2, maxRows: 7 }} maxLength={6000} value={question} disabled={busy}
+            onChange={e => setQuestion(e.target.value)} onPressEnter={e => {
+              if (!e.shiftKey && !e.nativeEvent.isComposing && e.keyCode !== 229) {
+                e.preventDefault();
+                send();
+              }
+            }} />
+          <Button type="primary" icon={<SendOutlined />} loading={busy} disabled={!question.trim()} onClick={() => send()}>发送</Button>
+        </div>
+        {last?.role === 'user' && !busy && <Button onClick={() => send(last.id)}>重试上一条</Button>}
+        </div>
       </Card>
     </div>
+    <Drawer title="本次对话调试" open={debug} onClose={() => setDebug(false)}>
+      {trace ? <>
+        <p>对话模型　{trace.chat}</p>
+        <p>意图模型　{trace.intent}</p>
+        <p>意图结果　{intent || '—'}</p>
+        <p>知识库　{trace.libraries.join('、') || '未关联'}</p>
+        <p>响应耗时　{trace.elapsed_ms != null ? trace.elapsed_ms + ' ms' : '—'}</p>
+        <Title level={5}>本轮引用</Title>
+        <Sources items={trace.citations || []} />
+      </> : <Empty description="发送消息后可查看本轮调试信息" />}
+    </Drawer>
     <Drawer title="知识库引用" open={Boolean(sources)} onClose={() => setSources(null)} size="large">
-      <List dataSource={sources || []} renderItem={(source) => <List.Item><div>
-        <Text strong>{source.source_type === 'faq' ? 'FAQ · ' : ''}{source.document}{source.page ? ` · 第 ${source.page} 页` : ''}</Text>
-        <p>{source.excerpt}</p>
-      </div></List.Item>} />
+      <Sources items={sources || []} />
     </Drawer>
   </>;
+}
+
+function Sources({ items }) {
+  return <List dataSource={items} renderItem={source => <List.Item><div>
+    <Text strong>{source.library && source.library + ' · '}{source.source_type === 'faq' ? 'FAQ · ' : ''}{source.document}</Text>
+    {source.page && <Tag>第 {source.page} 页</Tag>}
+    {source.position != null && <Tag>切片 {source.position + 1}</Tag>}
+    {source.method === 'exact' ? <Tag>精确匹配</Tag> : source.score != null && <Tag>相似度 {source.score.toFixed(3)}</Tag>}
+    <p className="chunk-body">{source.excerpt}</p>
+  </div></List.Item>} />;
+}
+
+const menuItems = [
+  { key: 'chat', label: '对话', icon: <MessageOutlined /> },
+  { key: 'knowledge', label: '知识库', icon: <DatabaseOutlined /> },
+  { key: 'models', label: '模型管理', icon: <AppstoreOutlined /> },
+  { key: 'assistant', label: '助手设置', icon: <SettingOutlined /> },
+];
+
+function currentPage() {
+  const detail = window.location.hash.match(/^#\/(knowledge\/\d+\/(?:documents|faq|retrieval|settings))$/);
+  if (detail) return detail[1];
+  return menuItems.find(({ key }) => window.location.hash === `#/${key}`)?.key ?? 'chat';
 }
 
 function Admin() {
   const [user, setUser] = useState(null);
   const [ready, setReady] = useState(false);
-  const [page, setPage] = useState('chat');
+  const [route, setPage] = useState(currentPage);
+  const page = route.split('/')[0];
+  useEffect(() => {
+    function syncPage() {
+      const next = currentPage();
+      if (window.location.hash !== `#/${next}`) {
+        window.history.replaceState(null, '', `#/${next}`);
+      }
+      setPage(next);
+    }
+    syncPage();
+    window.addEventListener('hashchange', syncPage);
+    return () => window.removeEventListener('hashchange', syncPage);
+  }, []);
   const { message } = App.useApp();
   useEffect(() => {
     const reset = () => setUser(null);
@@ -526,21 +723,17 @@ function Admin() {
       <Button type="primary" htmlType="submit" block>登录</Button>
     </Form>
   </Card></main>;
-  return <Layout className="shell">
-    <Layout.Sider theme="light" breakpoint="md" collapsedWidth={65}>
-      <div className="brand">知识库管理</div>
-      <Menu selectedKeys={[page]} onClick={({ key }) => setPage(key)} items={[
-        { key: 'chat', label: '对话', icon: <MessageOutlined /> },
-        { key: 'knowledge', label: '知识库', icon: <DatabaseOutlined /> },
-        { key: 'models', label: '模型管理', icon: <AppstoreOutlined /> },
-      ]} />
+  return <Layout className={page === 'chat' ? 'shell chat-shell' : 'shell'}>
+    <Layout.Sider theme="light" collapsible breakpoint="lg" collapsedWidth={64}>
+      <div className="brand">AI 助手管理</div>
+      <Menu mode="inline" selectedKeys={[page]} items={menuItems} onClick={({ key }) => { window.location.hash = `/${key}`; }} />
     </Layout.Sider>
     <Layout>
       <Layout.Header className="header"><Text strong>管理控制台</Text><Button onClick={async () => {
         try { await api('/auth/logout', { method: 'POST' }); setUser(null); }
         catch (error) { message.error(error.message); }
       }}>{user.username} · 退出</Button></Layout.Header>
-      <Layout.Content className="content">{page === 'chat' ? <Chat /> : page === 'knowledge' ? <Knowledge /> : <Models />}</Layout.Content>
+      <Layout.Content className="content">{page === 'chat' ? <Chat /> : page === 'knowledge' ? <Knowledge route={route} key={route.split('/')[1]} /> : page === 'assistant' ? <AssistantSettings /> : <Models />}</Layout.Content>
     </Layout>
   </Layout>;
 }

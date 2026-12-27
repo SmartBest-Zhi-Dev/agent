@@ -8,18 +8,71 @@ body { margin: 0; color: #202c42; }
 .fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 12px; }
 .toolbar { margin-block: 12px; }
 .ant-table-wrapper { margin-top: 14px; overflow-x: auto; }
-.chat-grid { display: grid; grid-template-columns: minmax(170px, 230px) minmax(0, 1fr); gap: 16px; }
-.transcript { min-height: 240px; max-height: 55vh; padding: 12px 2px; overflow: auto; }
-.transcript article { background: #f5f7fb; padding: 12px 16px; margin-bottom: 12px; border-radius: 10px; overflow-wrap: anywhere; }
-.transcript article.user { background: #edf2ff; margin-left: 10%; }
-.transcript pre { overflow: auto; }
-@media (max-width: 760px) {
-  .chat-grid { grid-template-columns: minmax(0, 1fr); }
-  .brand { overflow-wrap: anywhere; }
-}
+.chat-shell.ant-layout { height: 100dvh; min-height: 0; overflow: hidden; }
+.chat-shell .content { max-width: none; padding: 0; min-height: 0; }
+.chat-shell .header, .chat-shell .ant-layout-sider { border: solid #e9edf3; border-width: 0 1px 1px 0; }
+.chat-shell .ant-layout-sider-children { overflow-y: auto; }
+.ant-layout-sider-collapsed .brand { font-size: 0; text-align: center; }
+.ant-layout-sider-collapsed .brand::after { content: "AI"; font-size: 16px; color: #305bd6; }
+.chat-grid { height: 100%; display: flex; background: white; }
+.session-panel { display: flex; flex-direction: column; flex: 0 0 240px; padding: 18px 14px; background: #f8f9fc; border-right: 1px solid #e9edf3; }
+.session-panel > .ant-btn { height: 38px; }
+.history-label { margin: 24px 10px 10px; font-size: 12px; color: #69778d; }
+.history-scroll { min-height: 0; overflow: auto; }
+.session-link { display: block; cursor: pointer; width: 100%; padding: 11px 12px; border: 0; border-radius: 9px; margin-bottom: 4px; color: #303d52; background: transparent; text-align: left; font: inherit; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.session-link:hover { background: #eef1f6; }
+.session-link[aria-current] { background: #e5edff; color: #224dc8; }
+.chat-panel.ant-card { min-width: 0; flex: 1; display: flex; flex-direction: column; border: none; border-radius: 0; }
+.chat-heading { display: flex; align-items: center; gap: 10px; }
+.chat-heading span:last-child { overflow: hidden; text-overflow: ellipsis; }
+.chat-panel .ant-card-head { flex-shrink: 0; }
+.chat-panel .ant-card-body { min-height: 0; flex: 1; display: flex; flex-direction: column; padding: 0; }
+.transcript { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 24px; }
+.transcript article, .chat-footer { width: 100%; max-width: 900px; margin-inline: auto; }
+.transcript article { display: flex; gap: 12px; line-height: 1.8; font-size: 15px; }
+.transcript article + article { margin-top: 24px; }
+.transcript article.user { justify-content: flex-end; }
+.message-body { min-width: 0; overflow-wrap: anywhere; padding-top: 3px; }
+.user .message-body { max-width: 75%; background: #eaf0ff; border-radius: 18px 18px 4px 18px; padding: 9px 16px; }
+.message-body > :first-child { margin-top: 0; }
+.message-body > :last-child { margin-bottom: 0; }
+.message-body pre { overflow-x: auto; border-radius: 10px; background: #f5f7fb; padding: 14px; }
+.message-body img { max-width: 100%; }
+.chat-footer { width: calc(100% - 48px); padding: 8px 0 max(20px, env(safe-area-inset-bottom)); }
+.chat-footer .ant-alert, .chat-footer .ant-tag { margin-bottom: 8px; }
 
 .section-heading, .section-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
 .section-heading { align-items: flex-start; margin-bottom: 22px; }
 .section-heading h2.ant-typography { margin: 0 0 6px; }
 .library-name.ant-btn, .library-back.ant-btn { padding-inline: 0; }
 .library-back.ant-btn { margin-bottom: 12px; }
+.faq-answer { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 9em; overflow: auto; }
+.faq-row, .faq-editor { padding: 16px; background: white; border-bottom: 1px solid #edf0f5; }
+.faq-row { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr) auto; gap: 16px; align-items: center; overflow-wrap: anywhere; }
+.faq-row + .ant-btn { margin-top: 12px; }
+.faq-editor { border-radius: 10px; box-shadow: inset 0 0 0 1px #9db6ff; }
+@media (max-width: 900px) { .faq-row { grid-template-columns: 1fr; gap: 8px; } }
+.faq-editor .ant-form-item { margin-bottom: 12px; }
+.chunk-options { display: flex; gap: 16px; flex-wrap: wrap; margin: 14px 0 22px; }
+.chunk-options label { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; }
+.chunk-options .ant-select { min-width: 220px; }
+.chunk-item { padding: 20px 0; border-bottom: 1px solid #e6eaf2; overflow-wrap: anywhere; }
+.chunk-item :is(h1,h2,h3,h4,h5,h6) { font-size: 16px; margin: 12px 0 0; }
+.chunk-item pre, .chunk-body { white-space: pre-wrap; overflow-wrap: anywhere; margin-top: 12px; line-height: 1.75; }
+.assistant-settings { display: grid; grid-template-columns: minmax(0, 4fr) minmax(0, 5fr); gap: 18px; }
+.chat-welcome { min-height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; padding: 22px 12px; }
+.chat-welcome h3.ant-typography { margin: 16px 0 8px; }
+.chat-welcome .ant-space { justify-content: center; }
+.chat-welcome .ant-btn { white-space: normal; height: auto; padding-block: 7px; overflow-wrap: anywhere; }
+.composer { display: flex; gap: 10px; align-items: flex-end; border: 1px solid #d6dce6; border-radius: 14px; padding: 10px; box-shadow: 0 4px 18px #1427530a; }
+.composer:focus-within { border-color: #305bd6; }
+.composer textarea.ant-input { border: 0; box-shadow: none; resize: none; }
+@media (max-width: 850px) {
+  .assistant-settings { grid-template-columns: minmax(0, 1fr); }
+  .chat-panel .ant-card-head, .chat-shell .header { padding-inline: 10px; }
+  .transcript { padding: 16px 12px; }
+  .chat-footer { width: calc(100% - 24px); padding-bottom: 12px; }
+  .user .message-body { max-width: 88%; }
+  .chat-heading { gap: 4px; font-size: 14px; }
+  .composer { padding: 6px; gap: 4px; }
+}

@@ -11,7 +11,7 @@ from threading import Event, Thread
 from typing import Annotated, Literal
 from uuid import uuid4
 
-from fastapi import APIRouter, Cookie, Depends, FastAPI, HTTPException, Request, Response, UploadFile
+from fastapi import APIRouter, Cookie, Depends, FastAPI, Form, HTTPException, Request, Response, UploadFile
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, HttpUrl, StringConstraints
@@ -20,12 +20,15 @@ from sqlalchemy import delete, func, select, update
 from sqlalchemy.orm import Session
 from starlette.concurrency import iterate_in_threadpool
 
+from .assistant import Assistant, load_assistant, save_assistant
 from .chat.graph import build_graph
 from .chat.intent import classify_question
 from .config import ROOT, settings
 from .db import database, engine
 from .faq import collection_name as faq_collection
 from .faq import router as faq_router
+from .kb_tools import Options, parse_options, read_upload, router as kb_router
+from .kb_export import export_library
 from .knowledge import collection, delete_document, embeddings, index_pending, vector_lock
 from .model_configs import chat_model, credential
 from .models import Chunk, Conversation, Document, FAQ, KnowledgeBase, LoginSession, Message, ModelConfig, Run
@@ -189,6 +192,7 @@ def list_knowledge(db: Db):
     faq_count = select(func.count(FAQ.id)).where(FAQ.kb_id == KnowledgeBase.id).scalar_subquery()
     rows = db.execute(select(
         KnowledgeBase.id, KnowledgeBase.name, KnowledgeBase.description, KnowledgeBase.embedding_id,
+        KnowledgeBase.chunk_config, KnowledgeBase.retrieval_config,
         document_count.label("document_count"), faq_count.label("faq_count"),
     ).order_by(KnowledgeBase.id))
     return [dict(row) for row in rows.mappings()]
@@ -221,7 +225,7 @@ def remove_knowledge(kb_id: int, request: Request, db: Db):
     active = db.scalar(select(Run.id).join(Conversation, Run.conversation_id == Conversation.id).where(
         Conversation.kb_id == kb_id, Run.status == "running",
     ).limit(1))
-    if active:
+    if active or any(kb_id in (ids or []) for ids in db.scalars(select(Run.kb_ids).where(Run.status == "running"))):
         raise HTTPException(409, "有对话正在使用该知识库，请稍后再删除")
     paths = [settings.data_dir / "uploads" / doc.path for doc in docs]
     db.execute(update(Conversation).where(Conversation.kb_id == kb_id).values(kb_id=None))
@@ -244,16 +248,24 @@ def remove_knowledge(kb_id: int, request: Request, db: Db):
     return {"ok": True}
 
 
+@api.get("/knowledge-bases/{kb_id}/export")
+def download_library(kb_id: int, db: Db):
+    return export_library(db, find(db, KnowledgeBase, kb_id))
+
+
 @api.get("/knowledge-bases/{kb_id}/documents")
 def list_documents(kb_id: int, db: Db):
     find(db, KnowledgeBase, kb_id)
-    return list(db.scalars(select(Document).where(Document.kb_id == kb_id).order_by(Document.id.desc())))
+    count = select(func.count(Chunk.id)).where(Chunk.document_id == Document.id).scalar_subquery()
+    rows = db.execute(select(Document, count).where(Document.kb_id == kb_id).order_by(Document.id.desc()))
+    return [dict(id=d.id, name=d.name, status=d.status, error=d.error, chunk_count=n,
+                 chunk_config=d.chunk_config, applied_config=d.applied_config) for d, n in rows]
 
 
 TEXT_SUFFIXES = {".txt", ".md"}
 
 
-class TextDocumentInput(BaseModel):
+class TextDocumentInput(Options):
     name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=255)]
     content: Annotated[str, StringConstraints(min_length=1, max_length=200_000)]
 
@@ -282,14 +294,14 @@ def check_editable(doc: Document):
         raise HTTPException(422, "仅 TXT 和 Markdown 支持在线编辑")
 
 
-def save_document(db: Session, kb_id: int, name: str, content: bytes, *, doc=None, reuse=False):
+def save_document(db: Session, kb_id: int, name: str, content: bytes, *, doc=None, reuse=False, config=None):
     fingerprint = hashlib.sha256(content).hexdigest()
     existing = db.scalar(select(Document).where(Document.kb_id == kb_id, Document.digest == fingerprint))
     if existing and (doc is None or existing.id != doc.id):
         if reuse:
             return existing
         raise HTTPException(409, f"知识库中已有相同正文的文档「{existing.name}」")
-    if doc is not None and doc.digest == fingerprint:
+    if doc is not None and doc.digest == fingerprint and doc.chunk_config == config:
         doc.name = name
         db.commit()
         return doc
@@ -302,9 +314,11 @@ def save_document(db: Session, kb_id: int, name: str, content: bytes, *, doc=Non
             doc = Document(kb_id=kb_id, name=name, digest=fingerprint, path=path.name)
             db.add(doc)
         else:
-            db.execute(delete(Chunk).where(Chunk.document_id == doc.id))
+            if not doc.applied_config and doc.status == "ready":
+                doc.applied_config = {"detected": "recursive", "digest": doc.digest}
             doc.name, doc.digest, doc.path = name, fingerprint, path.name
             doc.status, doc.error = "pending", None
+        doc.chunk_config, doc.reembed = config, False
         db.commit()
     except Exception:
         path.unlink(missing_ok=True)
@@ -321,7 +335,7 @@ def save_document(db: Session, kb_id: int, name: str, content: bytes, *, doc=Non
 def create_text_document(kb_id: int, data: TextDocumentInput, db: Db):
     name, content = text_payload(data)
     lock_library(db, kb_id)
-    return save_document(db, kb_id, name, content)
+    return save_document(db, kb_id, name, content, config=data.model_dump()["chunk_config"])
 
 
 @api.get("/documents/{doc_id}/content")
@@ -348,25 +362,21 @@ def edit_text_document(doc_id: int, data: TextDocumentInput, db: Db):
     check_editable(doc)
     if doc.status == "processing":
         raise HTTPException(409, "请等待当前索引处理完成再编辑")
-    return save_document(db, kb_id, name, content, doc=doc)
+    config = data.model_dump()["chunk_config"] if "chunk_config" in data.model_fields_set else doc.chunk_config
+    return save_document(db, kb_id, name, content, doc=doc, config=config)
 
 
 @api.post("/knowledge-bases/{kb_id}/documents", status_code=202)
-def upload(kb_id: int, file: UploadFile, db: Db):
+def upload(kb_id: int, file: UploadFile, db: Db, config: str | None = Form(None)):
     lock_library(db, kb_id)
-    name = Path(file.filename or "").name
-    if len(name) > 255 or Path(name).suffix.lower() not in {".txt", ".md", ".pdf", ".docx"}:
-        raise HTTPException(422, "请选择 TXT、Markdown、PDF 或 DOCX 文件")
-    content = file.file.read(20 * 1024 * 1024 + 1)
-    if not content or len(content) > 20 * 1024 * 1024:
-        raise HTTPException(422, "文件大小须在 1 B 到 20 MiB 之间")
-    return save_document(db, kb_id, name, content, reuse=True)
+    name, content = read_upload(file)
+    return save_document(db, kb_id, name, content, reuse=True, config=parse_options(config))
 
 
 @api.get("/documents/{doc_id}/chunks")
 def chunks(doc_id: int, db: Db):
     find(db, Document, doc_id)
-    return list(db.scalars(select(Chunk).where(Chunk.document_id == doc_id).order_by(Chunk.position).limit(200)))
+    return list(db.scalars(select(Chunk).where(Chunk.document_id == doc_id).order_by(Chunk.position)))
 
 
 @api.post("/documents/{doc_id}/retry", status_code=202)
@@ -389,6 +399,16 @@ def remove_doc(doc_id: int, request: Request, db: Db):
         raise HTTPException(409, "请等待文档处理完成")
     delete_document(db, request.app.state.qdrant, doc)
     return {"ok": True}
+
+
+@api.get("/assistant")
+def get_assistant(db: Db):
+    return load_assistant(db)
+
+
+@api.put("/assistant")
+def put_assistant(config: Assistant, db: Db):
+    return save_assistant(db, config)
 
 
 class ConversationInput(BaseModel):
@@ -433,6 +453,9 @@ def run_stream(client, run_id, conversation_id, intent_model, answer_model, stat
     intent = None
     answer = {}
     try:
+        started = time.monotonic()
+        yield event("models", {"chat": answer_model.model, "intent": intent_model.model,
+                               "libraries": list(state["libraries"].values())})
         for mode, update_data in build_graph(client, intent_model, answer_model).stream(
             state, stream_mode=["custom", "updates"],
         ):
@@ -454,7 +477,7 @@ def run_stream(client, run_id, conversation_id, intent_model, answer_model, stat
             db.commit()
         status = "done"
         yield event("citations", answer["citations"])
-        yield event("done", {"run_id": run_id})
+        yield event("done", {"run_id": run_id, "elapsed_ms": round((time.monotonic() - started) * 1000)})
     except Exception as exc:
         status = "failed"
         log.warning("Chat run %s failed (%s)", run_id, type(exc).__name__)
@@ -479,8 +502,10 @@ async def close_stream_on_disconnect(iterator):
 @api.post("/conversations/{conversation_id}/runs")
 def run_chat(conversation_id: int, data: ChatInput, request: Request, db: Db):
     kb_id = db.scalar(select(Conversation.kb_id).where(Conversation.id == conversation_id))
-    if kb_id is not None:
-        lock_library(db, kb_id)
+    assistant = load_assistant(db)
+    kb_ids = [kb_id] if kb_id is not None else assistant.kb_ids
+    for key in sorted(kb_ids):
+        lock_library(db, key)
     conversation = db.scalar(select(Conversation).where(Conversation.id == conversation_id).with_for_update())
     if not conversation:
         raise HTTPException(404, "会话不存在")
@@ -489,8 +514,9 @@ def run_chat(conversation_id: int, data: ChatInput, request: Request, db: Db):
         return {"run_id": existing.id, "status": existing.status}
     if db.scalar(select(Run.id).where(Run.conversation_id == conversation_id, Run.status == "running")):
         raise HTTPException(409, "该会话已有进行中的回答")
-    intent_model = model_for(db, data.intent_model_id, "intent")
-    answer_model = model_for(db, data.model_id, "chat") if data.model_id or db.scalar(
+    intent_model = model_for(db, data.intent_model_id or assistant.intent_model_id, "intent")
+    answer_id = data.model_id or assistant.model_id
+    answer_model = model_for(db, answer_id, "chat") if answer_id or db.scalar(
         select(ModelConfig.id).where(ModelConfig.kind == "chat").limit(1)
     ) else intent_model
     if data.retry_message_id is not None:
@@ -511,9 +537,10 @@ def run_chat(conversation_id: int, data: ChatInput, request: Request, db: Db):
     history = list(db.scalars(select(Message).where(
         Message.conversation_id == conversation_id, Message.id < msg.id
     ).order_by(Message.id.desc()).limit(12)))
-    state = {"question": msg.content, "kb_id": conversation.kb_id,
+    state = {"question": msg.content, "libraries": {key: db.get(KnowledgeBase, key).name for key in kb_ids},
+             "assistant_name": assistant.name, "prompt": assistant.prompt,
              "history": [{"role": item.role, "content": item.content} for item in reversed(history)]}
-    run = Run(conversation_id=conversation_id, message_id=msg.id, request_key=data.request_key)
+    run = Run(conversation_id=conversation_id, kb_ids=kb_ids, message_id=msg.id, request_key=data.request_key)
     db.add(run)
     db.commit()
     return StreamingResponse(
@@ -526,6 +553,7 @@ def run_chat(conversation_id: int, data: ChatInput, request: Request, db: Db):
 
 app.include_router(public)
 api.include_router(faq_router)
+api.include_router(kb_router)
 app.include_router(api)
 
 

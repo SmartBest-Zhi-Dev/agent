@@ -1,7 +1,9 @@
 from typing import Literal
 
 from langchain_openai import ChatOpenAI
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, ValidationError
+
+from ..model_configs import model_http_client
 
 Intent = Literal["knowledge", "chat", "clarify", "out_of_scope"]
 
@@ -38,20 +40,37 @@ class IntentResult(BaseModel):
 
 
 def classify_question(question: str, history: list[dict[str, str]], *,
-                      model_name: str, base_url: str, api_key: str = "") -> Intent:
+                      model_name: str, base_url: str, api_key: str = "", scope: str = "") -> Intent:
     if not question.strip():
         raise ValueError("用户问题不能为空")
     model = ChatOpenAI(
         model=model_name, base_url=base_url, api_key=api_key or "ollama",
+        http_client=model_http_client(base_url),
         temperature=0, reasoning_effort="none", timeout=120, max_retries=0,
     )
+    prompt = SYSTEM_PROMPT
+    if scope:
+        prompt = (
+            "你是意图分类器。根据以下助手职责和知识库判断最新消息的意图，只输出指定结构。"
+            "chat 表示问候、感谢或询问助手自身身份；knowledge 表示关于业务、人物、价格、服务、"
+            "联系方式、知识库内容的具体问题，包括带问候的请求；clarify 表示需求模糊；"
+            "out_of_scope 仅用于明确无关的问题。历史只用于消解指代。\n" + scope
+            + '\n只输出 JSON 对象，例如 {"intent":"knowledge"}。'
+        )
     classifier = model.with_structured_output(IntentResult, method="json_schema", strict=True)
     try:
         result = classifier.invoke([
-            {"role": "system", "content": SYSTEM_PROMPT},
+            {"role": "system", "content": prompt},
             *history,
             {"role": "user", "content": question},
         ])
+    except ValidationError as exc:
+        # Some OpenAI-compatible servers return the enum without its JSON wrapper.
+        errors = exc.errors()
+        raw = errors[0].get("input") if len(errors) == 1 else None
+        if isinstance(raw, str) and raw.strip() in ROUTES:
+            return IntentResult(intent=raw.strip()).intent
+        raise
     except IndexError as exc:
         raise ValueError("模型响应缺少分类结果") from exc
     if not isinstance(result, IntentResult):
