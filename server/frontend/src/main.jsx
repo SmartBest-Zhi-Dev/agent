@@ -699,7 +699,7 @@ const nodeNames = {
   fixed_reply: '固定回复', exact_faq: 'FAQ 精确匹配', semantic_faq: 'FAQ 语义匹配',
   retrieve: '文档检索', generate: '生成回答',
 };
-const stepStatuses = { hit: '命中', miss: '未命中', no_library: '未关联知识库' };
+const stepStatuses = { courtesy: '固定短语匹配', hit: '命中', miss: '未命中', no_library: '未关联知识库' };
 
 function ExecutionSteps({ steps }) {
   if (!steps?.length) return null;

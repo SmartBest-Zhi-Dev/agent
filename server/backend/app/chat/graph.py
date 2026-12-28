@@ -8,7 +8,7 @@ from ..assistant import Assistant
 from ..faq import match_faq
 from ..knowledge import search
 from ..model_configs import chat_model, credential
-from .intent import Intent, classify_question
+from .intent import Intent, classify_question, courtesy_intent
 from .prompts import REWRITE, evidence_text, rag_system
 from .tracing import model_config, traced
 
@@ -79,7 +79,11 @@ def build_graph(qdrant, intent_model, answer_model):
     def classify(state, step):
         question = state["question"]
         step["question"] = question
-        intent = predict(question, state, step)
+        intent = courtesy_intent(question)
+        if intent:
+            step.update(intent=intent, status="courtesy")
+        else:
+            intent = predict(question, state, step)
         if intent == "context_dependent" and state["history"]:
             return {"initial_intent": intent, "intent": intent}
         result = final_intent("clarify" if intent == "context_dependent" else intent)

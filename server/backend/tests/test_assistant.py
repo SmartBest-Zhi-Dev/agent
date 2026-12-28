@@ -39,14 +39,41 @@ class AssistantTests(unittest.TestCase):
         with patch.object(graph, "match_faq") as faq, patch.object(graph, "chat_model") as model:
             for label, question, expected in [
                 ("out_of_scope", "美国的首都是哪里？", config.out_of_scope_reply),
-                ("greeting", "你好", config.welcome),
-                ("social", "谢谢", config.social_reply),
+                ("greeting", "早安呀", config.welcome),
+                ("social", "太感谢你了", config.social_reply),
                 ("identity", "你是谁", config.identity_reply),
                 ("clarify", "那个呢", config.clarify_reply),
             ]:
                 self.assertIn(expected, self.run_route(label, question)["answer"])
             faq.assert_not_called()
             model.assert_not_called()
+
+    def test_courtesy_messages_bypass_model_even_after_knowledge(self):
+        config = Assistant(social_reply="感谢交流", welcome="欢迎")
+        workflow = graph.build_graph(None, None, None)
+        with patch.object(graph, "classify_question") as classifier, patch.object(graph, "match_faq") as faq:
+            for question, label, expected in [
+                ("谢谢", "social", "感谢交流"), ("谢谢您！🙏", "social", "感谢交流"),
+                ("好的，谢谢。", "social", "感谢交流"), ("再见", "social", "感谢交流"),
+                ("你好！", "greeting", "欢迎"),
+            ]:
+                with self.subTest(question=question):
+                    result = workflow.invoke({
+                        "question": question, "assistant": config, "libraries": {1: "服务"},
+                        "history": [{"role": "assistant", "content": "测试服务需要三天"}],
+                    })
+                    self.assertEqual(result["intent"], label)
+                    self.assertEqual(result["answer"], expected)
+            classifier.assert_not_called()
+            faq.assert_not_called()
+
+    def test_courtesy_prefix_does_not_swallow_requests(self):
+        with patch.object(graph, "match_faq", return_value=None), patch.object(
+            graph, "search", return_value=[]
+        ) as search:
+            question = "谢谢，怎么申请无障碍测试？"
+            self.run_route("knowledge", question)
+            self.assertEqual(search.call_args.args[-1], question)
 
     def test_exact_faq_in_second_library(self):
         match = SimpleNamespace(answer="answer", question="question", faq_id=2, method="exact", score=None)
