@@ -562,8 +562,11 @@ function Chat() {
       },
     });
   }
-  async function send(retryMessageId, text = question) {
-    if (busy || (!text.trim() && !retryMessageId)) return;
+  async function send(text = question) {
+    if (busy || !text.trim()) return;
+    // Reuse an unanswered message when resending its restored text.
+    const retryMessageId = last?.role === 'user' && last.content === text.trim() ? last.id : undefined;
+    setQuestion('');
     setBusy(true);
     setTrace(null);
     setError('');
@@ -587,8 +590,8 @@ function Chat() {
         if (type === 'citations') setTrace(old => old && ({ ...old, citations: data }));
         if (type === 'intent') setIntent(data.intent);
       });
-      setQuestion('');
     } catch (failure) {
+      setQuestion(text);
       setError(failure.message);
     } finally {
       try {
@@ -652,7 +655,7 @@ function Chat() {
             <Title level={3}>你好，我是{assistant.name || '助手'}</Title>
             <Typography.Paragraph type="secondary">{assistant.welcome}</Typography.Paragraph>
             <Space wrap>{assistant.suggestions?.map((text, i) =>
-              <Button key={i} shape="round" disabled={busy} onClick={() => send(undefined, text)}>{text}</Button>)}</Space>
+              <Button key={i} shape="round" disabled={busy} onClick={() => send(text)}>{text}</Button>)}</Space>
           </div>}
           {messages.map(item => renderMessage(item, item.id))}
           {current?.question && renderMessage({ role: 'user', content: current.question }, 'sending')}
@@ -672,7 +675,7 @@ function Chat() {
             }} />
           <Button type="primary" icon={<SendOutlined />} loading={busy} disabled={!question.trim()} onClick={() => send()}>发送</Button>
         </div>
-        {last?.role === 'user' && !busy && <Button onClick={() => send(last.id)}>重试上一条</Button>}
+        {last?.role === 'user' && !busy && <Button onClick={() => send(last.content)}>重试上一条</Button>}
         </div>
       </Card>
     </div>
