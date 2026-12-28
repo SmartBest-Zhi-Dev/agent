@@ -128,6 +128,7 @@ server/
 | `POST /api/v1/knowledge-bases/{id}/reindex` | 创建索引重建任务 |
 | `GET /api/v1/jobs/{id}`、`POST /api/v1/jobs/{id}/retry` | 查询索引任务或重试 |
 | `GET/POST /api/v1/conversations` | 查看列表或新建会话 |
+| `DELETE /api/v1/conversations/{id}` | 删除单个会话及其消息、引用和运行记录，生成中返回 409 |
 | `GET /api/v1/conversations/{id}/messages` | 读取历史与最近运行状态 |
 | `POST /api/v1/conversations/{id}/runs` | 发起一轮 SSE 对话，或传入原用户消息 ID 重试 |
 

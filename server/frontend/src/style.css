@@ -19,7 +19,8 @@ body { margin: 0; color: #202c42; }
 .session-panel > .ant-btn { height: 38px; }
 .history-label { margin: 24px 10px 10px; font-size: 12px; color: #69778d; }
 .history-scroll { min-height: 0; overflow: auto; }
-.session-link { display: block; cursor: pointer; width: 100%; padding: 11px 12px; border: 0; border-radius: 9px; margin-bottom: 4px; color: #303d52; background: transparent; text-align: left; font: inherit; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.session-row { display: flex; align-items: center; gap: 4px; margin-bottom: 4px; }
+.session-link { display: block; cursor: pointer; flex: 1; min-width: 0; padding: 11px 12px; border: 0; border-radius: 9px; color: #303d52; background: transparent; text-align: left; font: inherit; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .session-link:hover { background: #eef1f6; }
 .session-link[aria-current] { background: #e5edff; color: #224dc8; }
 .chat-panel.ant-card { min-width: 0; flex: 1; display: flex; flex-direction: column; border: none; border-radius: 0; }

@@ -4,7 +4,7 @@ import {
   App, Alert, Button, Card, ConfigProvider, Drawer, Empty, Form, Grid, Input,
   Layout, List, Menu, Modal, Pagination, Select, Space, Switch, Table, Tabs, Tag, Typography, Upload,
 } from 'antd';
-import { MenuFoldOutlined, MenuUnfoldOutlined, HistoryOutlined, BugOutlined, SettingOutlined, SendOutlined, AppstoreOutlined, PlusOutlined, DatabaseOutlined, DownloadOutlined, MessageOutlined, UploadOutlined } from '@ant-design/icons';
+import { DeleteOutlined, MenuFoldOutlined, MenuUnfoldOutlined, HistoryOutlined, BugOutlined, SettingOutlined, SendOutlined, AppstoreOutlined, PlusOutlined, DatabaseOutlined, DownloadOutlined, MessageOutlined, UploadOutlined } from '@ant-design/icons';
 import zhCN from 'antd/locale/zh_CN';
 import Markdown from 'react-markdown';
 import { api, request, stream } from './api.js';
@@ -512,6 +512,7 @@ function FaqPanel({ kbId }) {
 }
 
 function Chat() {
+  const { modal, message } = App.useApp();
   const [sessions, reload] = useLoad('/conversations');
   const [assistant] = useLoad('/assistant');
   const [sessionId, setSessionId] = useState();
@@ -537,6 +538,29 @@ function Chat() {
     setCurrent(null);
     setError('');
     setIntent('');
+  }
+  function removeSession(item) {
+    modal.confirm({
+      title: '删除会话？',
+      content: <>将永久删除「{item.title}」的全部消息、引用和运行记录。知识库不受影响。</>,
+      okText: '删除会话', cancelText: '取消', okButtonProps: { danger: true },
+      onOk: async () => {
+        try {
+          await request(`/conversations/${item.id}`, { method: 'DELETE' });
+        } catch (failure) {
+          message.error(failure.message);
+          throw failure;
+        }
+        if (item.id === sessionId) {
+          switchSession(undefined);
+          setSources(null);
+          setDebug(false);
+        }
+        message.success('会话已删除');
+        try { await reload(); }
+        catch { message.warning('会话列表刷新失败，请刷新页面'); }
+      },
+    });
   }
   async function send(retryMessageId, text = question) {
     if (busy || (!text.trim() && !retryMessageId)) return;
@@ -585,9 +609,12 @@ function Chat() {
     <Button block icon={<PlusOutlined />} onClick={() => switchSession(undefined)} disabled={busy}>新建对话</Button>
     <div className="history-label">历史会话</div>
     <div className="history-scroll">
-      {sessions.length ? sessions.map(item => <button className="session-link" key={item.id}
-        title={item.title} aria-current={item.id === sessionId ? 'true' : undefined}
-        disabled={busy} onClick={() => switchSession(item.id)}>{item.title}</button>)
+      {sessions.length ? sessions.map(item => <div className="session-row" key={item.id}>
+        <button className="session-link" title={item.title} aria-current={item.id === sessionId ? 'true' : undefined}
+          disabled={busy} onClick={() => switchSession(item.id)}>{item.title}</button>
+        <Button type="text" danger title="删除会话" aria-label={`删除会话「${item.title}」`}
+          icon={<DeleteOutlined />} disabled={busy} onClick={() => removeSession(item)} />
+      </div>)
         : <Text type="secondary">暂无会话</Text>}
     </div>
   </>;

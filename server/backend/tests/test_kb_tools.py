@@ -12,13 +12,15 @@ from sqlalchemy.pool import StaticPool
 from app import knowledge
 from app.db import Base, database
 from app.main import app, authenticated
-from app.models import Document, FAQ, KnowledgeBase, ModelConfig
+from app.models import Conversation, Document, FAQ, KnowledgeBase, Message, ModelConfig, Run
 
 
 class KnowledgeApiTests(unittest.TestCase):
     def setUp(self):
         engine = create_engine("sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False})
         self.addCleanup(engine.dispose)
+        with engine.connect() as connection:
+            connection.exec_driver_sql("PRAGMA foreign_keys=ON")
         Base.metadata.create_all(engine)
         folder = self.enterContext(TemporaryDirectory())
         self.enterContext(patch.object(knowledge.settings, "data_dir", Path(folder)))
@@ -28,6 +30,7 @@ class KnowledgeApiTests(unittest.TestCase):
         self.enterContext(patch.object(app.state, "qdrant", self.vectors, create=True))
         self.db = self.enterContext(Session(engine, expire_on_commit=False))
         self.db.add(ModelConfig(id=1, name="local", model="test", kind="embedding", base_url="local"))
+        self.db.flush()
         self.db.add_all([KnowledgeBase(id=i, name=str(i), embedding_id=1) for i in (1, 2)])
         self.db.commit()
 
@@ -39,6 +42,34 @@ class KnowledgeApiTests(unittest.TestCase):
         self.http = TestClient(app)
         self.addCleanup(self.http.close)
         self.url = "/api/v1/knowledge-bases/1"
+
+    def test_delete_conversation(self):
+        base = "/api/v1/conversations"
+        for i in (1, 2):
+            self.db.add(Conversation(id=i, kb_id=1))
+            self.db.flush()
+            self.db.add(Message(id=i, conversation_id=i, role="user", content="测试"))
+            self.db.flush()
+            self.db.add(Run(id=i, conversation_id=i, message_id=i, request_key=str(i), status="done"))
+        self.db.commit()
+        self.assertEqual(self.http.delete(base + "/1").status_code, 204)
+        self.assertEqual(self.http.delete(base + "/1").status_code, 404)
+        self.assertEqual([row["id"] for row in self.http.get(base).json()], [2])
+        self.db.expire_all()
+        for table in (Conversation, Message, Run):
+            self.assertIsNone(self.db.get(table, 1))
+            self.assertIsNotNone(self.db.get(table, 2))
+        self.assertIsNotNone(self.db.get(KnowledgeBase, 1))
+
+    def test_running_conversation_cannot_be_deleted(self):
+        self.db.add(Conversation(id=1))
+        self.db.flush()
+        self.db.add(Message(id=1, conversation_id=1, role="user", content="测试"))
+        self.db.flush()
+        self.db.add(Run(conversation_id=1, message_id=1, request_key="busy", status="running"))
+        self.db.commit()
+        self.assertEqual(self.http.delete("/api/v1/conversations/1").status_code, 409)
+        self.assertEqual(len(self.http.get("/api/v1/conversations/1/messages").json()), 1)
 
     def test_assistant_settings_round_trip(self):
         url = "/api/v1/assistant"

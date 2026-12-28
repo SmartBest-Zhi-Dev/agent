@@ -430,6 +430,19 @@ def create_conversation(data: ConversationInput, db: Db):
     return conversation
 
 
+@api.delete("/conversations/{conversation_id}", status_code=204)
+def delete_conversation(conversation_id: int, db: Db):
+    # Serialize with run_chat before checking for in-flight replies.
+    conversation = db.get(Conversation, conversation_id, with_for_update=True)
+    if conversation is None:
+        raise HTTPException(404, "会话不存在")
+    if db.scalar(select(Run.id).where(Run.conversation_id == conversation_id, Run.status == "running")):
+        raise HTTPException(409, "会话正在生成回答，请等待完成后再删除")
+    db.delete(conversation)  # Messages and runs cascade through their foreign keys.
+    db.commit()
+    return Response(status_code=204)
+
+
 @api.get("/conversations/{conversation_id}/messages")
 def messages(conversation_id: int, db: Db):
     find(db, Conversation, conversation_id)
