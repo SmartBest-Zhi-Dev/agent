@@ -40,6 +40,17 @@ class KnowledgeApiTests(unittest.TestCase):
         self.addCleanup(self.http.close)
         self.url = "/api/v1/knowledge-bases/1"
 
+    def test_assistant_settings_round_trip(self):
+        url = "/api/v1/assistant"
+        settings = self.http.get(url).json()
+        self.assertEqual(settings["name"], "数字包容小助手")
+        settings.update(business_scope="测试服务", persona_prompt="简明", rag_prompt="引用条款",
+                        out_of_scope_reply="暂不支持", kb_ids=[1, 2])
+        self.assertEqual(self.http.put(url, json=settings).status_code, 200)
+        self.assertEqual(self.http.get(url).json(), settings)
+        settings["business_scope"] = " "
+        self.assertEqual(self.http.put(url, json=settings).status_code, 422)
+
     def test_preview_rebuild_and_retrieval(self):
         config = {"chunk_config": {"strategy": "separator", "separator": "||"},
                   "retrieval_config": {"limit": 2, "threshold": 0.4}}

@@ -156,6 +156,7 @@ def document_hits(client, db, kb_id, vector, options):
             if chunk:
                 doc = db.get(Document, chunk.document_id)
                 results.append({"document": doc.name, "page": chunk.page, "position": chunk.position,
+                                "heading_path": chunk.heading_path or [], "index_version": doc.index_version,
                                 "excerpt": chunk.text, "score": hit.score, "source_type": "document"})
         return results
 

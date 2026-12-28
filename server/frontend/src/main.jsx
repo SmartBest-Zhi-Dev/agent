@@ -666,9 +666,11 @@ function Chat() {
 }
 
 function Sources({ items }) {
-  return <List dataSource={items} renderItem={source => <List.Item><div>
-    <Text strong>{source.library && source.library + ' · '}{source.source_type === 'faq' ? 'FAQ · ' : ''}{source.document}</Text>
+  return <List dataSource={items} renderItem={(source, index) => <List.Item><div>
+    <Text strong>[{index + 1}] {source.library && source.library + ' · '}{source.source_type === 'faq' ? 'FAQ · ' : ''}{source.document}</Text>
+    {source.heading_path?.length > 0 && <p>{source.heading_path.join(' / ')}</p>}
     {source.page && <Tag>第 {source.page} 页</Tag>}
+    {source.index_version && <Tag>索引版本 {source.index_version.slice(0, 8)}</Tag>}
     {source.position != null && <Tag>切片 {source.position + 1}</Tag>}
     {source.method === 'exact' ? <Tag>精确匹配</Tag> : source.score != null && <Tag>相似度 {source.score.toFixed(3)}</Tag>}
     <p className="chunk-body">{source.excerpt}</p>

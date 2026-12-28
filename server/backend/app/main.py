@@ -538,7 +538,7 @@ def run_chat(conversation_id: int, data: ChatInput, request: Request, db: Db):
         Message.conversation_id == conversation_id, Message.id < msg.id
     ).order_by(Message.id.desc()).limit(12)))
     state = {"question": msg.content, "libraries": {key: db.get(KnowledgeBase, key).name for key in kb_ids},
-             "assistant_name": assistant.name, "prompt": assistant.prompt,
+             "assistant": assistant,
              "history": [{"role": item.role, "content": item.content} for item in reversed(history)]}
     run = Run(conversation_id=conversation_id, kb_ids=kb_ids, message_id=msg.id, request_key=data.request_key)
     db.add(run)

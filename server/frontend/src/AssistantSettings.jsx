@@ -61,18 +61,29 @@ export default function AssistantSettings() {
     <Typography.Title level={2}>助手设置</Typography.Title>
     <Form layout="vertical" className="assistant-settings" initialValues={{ ...assistant, suggestions: assistant.suggestions.join('\n') }}
       onFinish={save} disabled={saving} scrollToFirstError>
-      <div>
+      <Space orientation="vertical" size="middle" style={{ width: '100%' }}>
         <Card title="身份与开场">
           <Form.Item name="avatar"><AvatarInput /></Form.Item>
           <Form.Item name="name" label="助手名称" rules={required}><Input maxLength={60} /></Form.Item>
-          <Form.Item name="welcome" label="欢迎语"><Input.TextArea rows={2} maxLength={500} /></Form.Item>
+          <Form.Item name="welcome" label="欢迎语" extra="也用于回复单独的问候。"><Input.TextArea rows={2} maxLength={500} /></Form.Item>
           <Form.Item name="suggestions" label="推荐问题" extra="每行一个，最多 8 个，每个最多 200 字。"
             rules={[{ validator: (_, text) => {
               const lines = (text || '').split('\n').filter(s => s.trim());
               return lines.length > 8 || lines.some(s => s.trim().length > 200) ? Promise.reject(new Error('请缩短推荐问题或减少条数')) : Promise.resolve();
             } }]}><Input.TextArea rows={4} /></Form.Item>
         </Card>
-      </div>
+        <Card title="固定回复">
+          {[
+            ['identity_reply', '能力介绍', '自动在开头加上助手名称。'],
+            ['social_reply', '感谢与告别'],
+            ['clarify_reply', '需要澄清'],
+            ['out_of_scope_reply', '超出业务范围'],
+            ['no_knowledge_reply', '知识库资料不足'],
+          ].map(([name, label, extra]) => <Form.Item key={name} name={name} label={label} extra={extra} rules={required}>
+            <Input.TextArea autoSize={{ minRows: 2, maxRows: 5 }} maxLength={500} showCount />
+          </Form.Item>)}
+        </Card>
+      </Space>
       <Space orientation="vertical" size="middle" style={{ width: '100%' }}>
         <Card title="模型与知识库">
           <Form.Item name="model_id" label="对话模型"><Select allowClear placeholder={modelOptions('chat')[0]?.label || '使用意图模型'} options={modelOptions('chat')} /></Form.Item>
@@ -80,7 +91,17 @@ export default function AssistantSettings() {
           <Form.Item name="kb_ids" label="关联知识库" extra="可多选。留空时不检索知识库。原来绑定单个知识库的历史会话仍沿用原库。">
             <Select mode="multiple" maxCount={30} allowClear optionFilterProp="label" options={libraries.map(k => ({ value: k.id, label: k.name }))} />
           </Form.Item>
-          <Form.Item name="prompt" label="系统提示词" rules={required}><Input.TextArea rows={5} maxLength={6000} /></Form.Item>
+        </Card>
+        <Card title="业务范围与提示词">
+          {[
+            ['business_scope', '业务范围', '意图识别和知识问答共用。说明哪些问题由无障碍中心处理。'],
+            ['persona_prompt', '助手角色与回答风格', '控制知识问答的语气和表达方式，不参与意图识别。'],
+            ['rag_prompt', '知识库回答规则', '说明如何解读服务和条款。系统自动附加参考资料和引用编号。'],
+          ].map(([name, label, extra]) => <Form.Item key={name} name={name} label={label} extra={extra} rules={required}>
+            <Input.TextArea autoSize={{ minRows: 4, maxRows: 12 }} maxLength={6000} showCount />
+          </Form.Item>)}
+        </Card>
+        <Card title="对话显示">
           <Space size="large" wrap>
             <Form.Item name="show_sources" label="显示引用来源" valuePropName="checked"><Switch /></Form.Item>
             <Form.Item name="show_intent" label="显示意图识别结果" valuePropName="checked"><Switch /></Form.Item>

@@ -15,13 +15,13 @@ from app.models import Chunk, Document, KnowledgeBase, ModelConfig
 
 class ChunkTests(unittest.TestCase):
     def test_questions(self):
-        text = "# 工坊\n\n" + "\n\n".join(f"## 问题{i}？\n\n答案{i}\n\n- 价格{i}" for i in range(10))
+        text = "# 无障碍中心\n\n" + "\n\n".join(f"## 问题{i}？\n\n答案{i}\n\n- 价格{i}" for i in range(10))
         result = plan([(None, text)], ChunkConfig())
         self.assertEqual(result["strategy"], "qa")
         self.assertEqual(len(result["chunks"]), 10)
         for i, item in enumerate(result["chunks"]):
             self.assertEqual(item["question"], f"问题{i}？")
-            self.assertEqual(item["text"], f"# 工坊\n\n## 问题{i}？\n\n答案{i}\n\n- 价格{i}")
+            self.assertEqual(item["text"], f"# 无障碍中心\n\n## 问题{i}？\n\n答案{i}\n\n- 价格{i}")
 
     def test_long_answer(self):
         text = "Q: 价格？\nA: " + "这是详细的说明。" * 100
