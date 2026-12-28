@@ -557,7 +557,8 @@ function Chat() {
         retry_message_id: retryMessageId, request_key: crypto.randomUUID(),
       }, (type, data) => {
         if (type === 'token') setCurrent((value) => ({ ...value, answer: value.answer + data.text }));
-        if (type === 'models') setTrace(data);
+        if (type === 'models') setTrace({ ...data, steps: [] });
+        if (type === 'step') setTrace(old => old && ({ ...old, steps: [...old.steps, data] }));
         if (type === 'done') setTrace(old => old && ({ ...old, ...data }));
         if (type === 'citations') setTrace(old => old && ({ ...old, citations: data }));
         if (type === 'intent') setIntent(data.intent);
@@ -655,6 +656,7 @@ function Chat() {
         <p>意图结果　{intent || '—'}</p>
         <p>知识库　{trace.libraries.join('、') || '未关联'}</p>
         <p>响应耗时　{trace.elapsed_ms != null ? trace.elapsed_ms + ' ms' : '—'}</p>
+        <ExecutionSteps steps={trace.steps} />
         <Title level={5}>本轮引用</Title>
         <Sources items={trace.citations || []} />
       </> : <Empty description="发送消息后可查看本轮调试信息" />}
@@ -662,6 +664,38 @@ function Chat() {
     <Drawer title="知识库引用" open={Boolean(sources)} onClose={() => setSources(null)} size="large">
       <Sources items={sources || []} />
     </Drawer>
+  </>;
+}
+
+const nodeNames = {
+  classify: '当前问题分类', resolve_context: '补全追问', reclassify: '补全后分类',
+  fixed_reply: '固定回复', exact_faq: 'FAQ 精确匹配', semantic_faq: 'FAQ 语义匹配',
+  retrieve: '文档检索', generate: '生成回答',
+};
+const stepStatuses = { hit: '命中', miss: '未命中', no_library: '未关联知识库' };
+
+function ExecutionSteps({ steps }) {
+  if (!steps?.length) return null;
+  return <>
+    <Title level={5}>执行路径</Title>
+    <Text type="secondary">语言模型调用 {steps.filter(s => s.model).length} 次</Text>
+    <ol className="execution-steps">
+      {steps.map((step, index) => <li key={index}>
+        <Space wrap size="small">
+          <Text strong>{nodeNames[step.node] || step.node}</Text>
+          <Text type="secondary">{step.elapsed_ms} ms</Text>
+          {step.failed && <Tag color="error">执行失败</Tag>}
+          {step.intent && <Tag>{step.intent}</Tag>}
+          {step.status && <Tag>{stepStatuses[step.status]}</Tag>}
+        </Space>
+        {step.question && <div>{step.question}</div>}
+        {step.model && <div><Text type="secondary">{step.model} · 使用历史 {step.history_count} 条</Text></div>}
+        {step.input_tokens != null && <div>Token 输入 {step.input_tokens} · 输出 {step.output_tokens}</div>}
+        {step.library && <div>{step.library}</div>}
+        {step.errors > 0 && <Text type="warning">{step.errors} 个知识库匹配失败</Text>}
+        {step.hits != null && <div>查询 {step.library_count} 个库，命中 {step.hits} 条，保留 {step.retained} 条</div>}
+      </li>)}
+    </ol>
   </>;
 }
 

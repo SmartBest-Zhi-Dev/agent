@@ -153,7 +153,7 @@ def test_model(model_id: int, db: Db):
         if model.kind == "embedding":
             return {"dimensions": len(embeddings(model).embed_query("测试"))}
         if model.kind == "intent":
-            return {"intent": classify_question("你好", [], model_name=model.model,
+            return {"intent": classify_question("你好", model_name=model.model,
                                                 base_url=model.base_url, api_key=credential(model))}
         return {"reply": chat_model(model).invoke("请回复：连接成功").text}
     except Exception as exc:
@@ -536,7 +536,7 @@ def run_chat(conversation_id: int, data: ChatInput, request: Request, db: Db):
             conversation.title = question[:100]
     history = list(db.scalars(select(Message).where(
         Message.conversation_id == conversation_id, Message.id < msg.id
-    ).order_by(Message.id.desc()).limit(12)))
+    ).order_by(Message.id.desc()).limit(4)))
     state = {"question": msg.content, "libraries": {key: db.get(KnowledgeBase, key).name for key in kb_ids},
              "assistant": assistant,
              "history": [{"role": item.role, "content": item.content} for item in reversed(history)]}
