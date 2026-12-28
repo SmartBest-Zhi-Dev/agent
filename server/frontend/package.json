@@ -11,7 +11,8 @@
     "antd": "^6",
     "react": "^19",
     "react-dom": "^19",
-    "react-markdown": "^10"
+    "react-markdown": "^10",
+    "remark-gfm": "4"
   },
   "devDependencies": {
     "vite": "^7"

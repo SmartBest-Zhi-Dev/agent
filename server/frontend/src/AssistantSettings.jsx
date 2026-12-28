@@ -4,7 +4,7 @@ import { RobotOutlined, UploadOutlined } from '@ant-design/icons';
 import { api } from './api.js';
 
 export function Portrait({ src, size = 36 }) {
-  return <Avatar size={size} src={src || undefined} icon={<RobotOutlined />} style={{ background: '#305bd6' }} />;
+  return <Avatar size={size} src={src || undefined} icon={<RobotOutlined />} style={{ background: '#305bd6', flex: 'none', width: size, height: size }} />;
 }
 
 function AvatarInput({ value, onChange }) {

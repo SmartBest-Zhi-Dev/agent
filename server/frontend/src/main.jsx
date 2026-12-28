@@ -6,7 +6,7 @@ import {
 } from 'antd';
 import { DeleteOutlined, MenuFoldOutlined, MenuUnfoldOutlined, HistoryOutlined, BugOutlined, SettingOutlined, SendOutlined, AppstoreOutlined, PlusOutlined, DatabaseOutlined, DownloadOutlined, MessageOutlined, UploadOutlined } from '@ant-design/icons';
 import zhCN from 'antd/locale/zh_CN';
-import Markdown from 'react-markdown';
+import MessageMarkdown from './MessageMarkdown.jsx';
 import { api, request, stream } from './api.js';
 import { ChunkPreview, ChunkSettings, RetrievalPanel, SettingsPanel, strategyName } from './KnowledgeTools.jsx';
 import AssistantSettings, { Portrait } from './AssistantSettings.jsx';
@@ -624,7 +624,7 @@ function Chat() {
     return <article key={key} className={item.role} aria-label={user ? '你' : assistant.name}>
       {!user && <Portrait src={assistant.avatar} size={32} />}
       <div className="message-body">
-        <Markdown>{item.content}</Markdown>
+        <MessageMarkdown content={item.content} />
         {assistant.show_sources !== false && item.citations?.length > 0 &&
           <Button size="small" onClick={() => setSources(item.citations)}>查看引用</Button>}
       </div>
