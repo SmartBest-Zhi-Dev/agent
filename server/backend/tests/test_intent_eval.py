@@ -26,6 +26,7 @@ class IntentEvaluation(unittest.TestCase):
             ("JavaScript 如何实现无障碍键盘导航？", "knowledge"),
             ("美国有哪些数字无障碍合规要求？", "knowledge"),
             ("怎么联系无障碍中心？", "knowledge"),
+            ("中心的负责人叫什么名字？", "knowledge"),
             ("你好，测试服务要多久？", "knowledge"),
         ]:
             with self.subTest(question=question):

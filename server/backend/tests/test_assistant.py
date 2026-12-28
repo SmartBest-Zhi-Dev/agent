@@ -187,3 +187,20 @@ class AssistantTests(unittest.TestCase):
             self.assertEqual(faq.call_args.args[-1], "无障碍测试需要多久？")
             self.assertEqual([e["text"] for e in custom if e["event"] == "token"], ["三天"])
             search.assert_not_called()
+
+    def test_team_lead_is_a_knowledge_question(self):
+        with patch.object(graph, "classify_question") as classifier, patch.object(
+            graph, "match_faq", return_value=None
+        ), patch.object(graph, "search", return_value=[]) as search:
+            workflow = graph.build_graph(None, None, None)
+            for question in ["老板是谁", "你们的老板是谁？", "请问，无障碍中心的负责人是哪位？", "谁是你们领导"]:
+                result = workflow.invoke({"question": question, "assistant": Assistant(),
+                                          "libraries": {1: "中心"}, "history": []})
+                self.assertEqual(result["intent"], "knowledge")
+                self.assertEqual(search.call_args.args[-1], "无障碍中心的负责人是谁？")
+                self.assertEqual(result["answer"], Assistant().no_knowledge_reply)
+            classifier.assert_not_called()
+
+    def test_lead_rule_does_not_override_other_subjects(self):
+        for question in ["你是谁", "我的老板是谁", "其他公司的老板是谁", "测试服务负责人是谁", "老板是谁，怎么联系？"]:
+            self.assertIsNone(intent.centre_lead_query(question))

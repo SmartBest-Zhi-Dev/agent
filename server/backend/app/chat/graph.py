@@ -8,7 +8,7 @@ from ..assistant import Assistant
 from ..faq import match_faq
 from ..knowledge import search
 from ..model_configs import chat_model, credential
-from .intent import Intent, classify_question, courtesy_intent
+from .intent import Intent, centre_lead_query, classify_question, courtesy_intent
 from .prompts import REWRITE, evidence_text, rag_system
 from .tracing import model_config, traced
 
@@ -79,6 +79,10 @@ def build_graph(qdrant, intent_model, answer_model):
     def classify(state, step):
         question = state["question"]
         step["question"] = question
+        resolved = centre_lead_query(question)
+        if resolved:
+            step.update(intent="knowledge", status="courtesy")
+            return {**final_intent("knowledge"), "initial_intent": "knowledge", "resolved_question": resolved}
         intent = courtesy_intent(question)
         if intent:
             step.update(intent=intent, status="courtesy")
@@ -110,11 +114,15 @@ def build_graph(qdrant, intent_model, answer_model):
         if not state["libraries"]:
             step["status"] = "no_library"
             return reply("当前助手尚未关联知识库，请在助手设置中选择知识库。")
-        for key, name in state["libraries"].items():
-            match = match_faq(qdrant, key, state["resolved_question"], exact_only=True)
-            if match:
-                step.update(status="hit", library=name)
-                return faq_reply(match, name)
+        queries = [state["resolved_question"]]
+        if state["initial_intent"] == "knowledge" and state["question"] != queries[0]:
+            queries.insert(0, state["question"])
+        for query in queries:
+            for key, name in state["libraries"].items():
+                match = match_faq(qdrant, key, query, exact_only=True)
+                if match:
+                    step.update(status="hit", library=name, question=query)
+                    return faq_reply(match, name)
         step["status"] = "miss"
         return {}
 
